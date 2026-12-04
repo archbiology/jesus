@@ -22,6 +22,14 @@ public:
     std::unique_ptr<Expr> condition;
     std::vector<std::unique_ptr<Stmt>> body;
 
+    // -----------------------------------
+    // Optional SIMD optimization metadata.
+    // The condition and body stay scalar.
+    // Optional because SIMD is for JIT, but
+    // the code could also run with VM.
+    // -----------------------------------
+    std::shared_ptr<const struct SimdLoopPlan> simdLoopPlan;
+
     RepeatWhileStmt(
         std::unique_ptr<Expr> condition,
         std::vector<std::unique_ptr<Stmt>> body) : condition(std::move(condition)), body(std::move(body)) {}

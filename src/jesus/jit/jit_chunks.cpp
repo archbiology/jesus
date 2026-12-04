@@ -1,4 +1,5 @@
 #include "jit_chunks.hpp"
+#include "optimizer/loop_parallelizer.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -74,11 +75,20 @@ void JitChunks::dump(const Assembler &assembler) const
     for (std::size_t id = 0; id < chunks.size(); ++id)
     {
         const JitChunk &jitChunk = chunks[id];
+        const auto &plan = jitChunk.chunk->simdLoopPlan;
         std::cerr << "[JIT] " << assembler.name() << " chunk " << id;
         std::cerr << (id == 0 ? " (program)" : " (method)") << ":\n";
 
         for (std::size_t i = 0; i < jitChunk.chunk->instructions.size(); ++i)
         {
+            if (plan && plan->loopStartOffset == i)
+            {
+                // ---------------------------------------------------
+                // Show SIMD plan in the first instruction of the loop
+                // ---------------------------------------------------
+                std::cerr << "  " << i << ": planned " << plan->describe() << "\n";
+            }
+
             const Instruction &instruction = jitChunk.chunk->instructions[i];
             std::cerr << "  " << i << ": " << opcodeToString(instruction.opcode) << " " << instruction.operand << "\n";
         }
