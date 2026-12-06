@@ -9,7 +9,10 @@ namespace jit
 {
 
 /**
- * @brief Describes a repeated calculation whose results are added together.
+ * @brief Describes how the JIT executes a loop such as:
+ *
+ *     for (i = 0; i < x; i++)
+ *         result = result + i;
  *
  * The method may return early when its exit condition is met.
  * Otherwise, it runs up to `maxIterations`.
@@ -28,7 +31,7 @@ namespace jit
  *      total = total + x * y
  *  amen
  */
-struct SimdLoopBody
+struct SimdLoopBodyPlan
 {
     /**
      * @brief Instructions in the inner-loop
@@ -69,7 +72,7 @@ struct SimdLoopBody
      */
     unsigned outerIndexSlot, innerIndexSlot, tempSlotCount;
 
-    std::int32_t indexInitialValue;
+    std::int32_t initialIndexValue;
     std::uint32_t iterationCount, maxIterations;
 
     /**

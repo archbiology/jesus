@@ -5,7 +5,7 @@
 #include <optional>
 #include "utils/file_utils.hpp"
 
-std::string runJesusInterpreter(const std::string &inputFile, bool useRepl, bool keepAst, bool useVm, bool useJit)
+std::string runJesusInterpreter(const std::string &inputFile, bool useRepl, bool keepAst, bool useVm, bool useJit, bool dontOptimizeJit)
 {
     std::string command = "jesus";
 
@@ -25,7 +25,7 @@ std::string runJesusInterpreter(const std::string &inputFile, bool useRepl, bool
 
     // JIT tests run the assembler on the raw bytecode, before constant folding
     // erases the arithmetic they are meant to test.
-    if (useJit && inputFile != "mandelbrot.jesus")
+    if (useJit && dontOptimizeJit)
         command = "JESUS_JIT_NO_OPT=1 " + command;
 
     std::string result;
@@ -148,8 +148,10 @@ int main()
 
             bool keepAst = shouldKeepAst(fullInputFile);
             bool useJit = shouldUseJit(entry.path());
-            bool useVm = !useJit && shouldUseVm(entry.path());
-            std::string output = runJesusInterpreter(inputFile, useRepl, keepAst, useVm, useJit);
+            const bool vmOrBenchmark = shouldUseVm(entry.path());
+            const bool useVm = !useJit && vmOrBenchmark;
+            const bool dontOptimizeJit = useJit && !vmOrBenchmark;
+            std::string output = runJesusInterpreter(inputFile, useRepl, keepAst, useVm, useJit, dontOptimizeJit);
             auto expectedOpt = loadFile(expectedFile);
 
             if (!expectedOpt.has_value())

@@ -1,0 +1,35 @@
+let there be ThresholdReduction:
+    purpose countSteps(factor: number, bias: number) -> number:
+        create state: number = 0.125
+        create i: number = 0
+        repeat while i < 27:
+            if state > 1.25:
+                return i
+            amen
+            state = 0.5 * state * factor + bias
+            i = i + 1
+        amen
+        return 27
+    amen
+
+    purpose run() -> number:
+        create total: number = 11
+        create width: number = 7
+        create height: number = 9
+        create row: number = 0
+        repeat while row < height:
+            create col: number = 0
+            repeat while col < width:
+                create factor: number = 0.25 + col * 2.0 / width
+                create bias: number = 0.125 + row * 3.0 / height
+                total = total + my countSteps factor, bias
+                col = col + 1
+            amen
+            row = row + 1
+        amen
+        return total
+    amen
+amen
+
+create benchmark = ThresholdReduction()
+say benchmark run

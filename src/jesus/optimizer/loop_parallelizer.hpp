@@ -39,9 +39,16 @@ struct SimdLoopPlan
     /**
      * @brief The initial value of the loop index.
      *
-     * In 'for i = 4; i < 14; i++', indexInitialValue is 4
+     * If the indexes are numbered:
+     *      0  1  2  3  4  5  6  7
+     *
+     * The batches are:
+     *      Batch 1: [0, 1, 2, 3]
+     *      Batch 2: [4, 5, 6, 7]
+     *
+     * firstLaneIndex holds 0 for the first batch and 4 for the second.
      */
-    std::int32_t indexInitialValue;
+    std::int32_t firstLaneIndex;
 
     /**
      * @brief The number of times the loop body executes.
@@ -50,7 +57,7 @@ struct SimdLoopPlan
      */
     std::uint32_t iterationCount;
 
-    jit::SimdLoopBody simdLoopBody;
+    jit::SimdLoopBodyPlan simdLoopBody;
 
     std::string describe() const;
 };

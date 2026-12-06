@@ -1,4 +1,5 @@
 #include "assembler.hpp"
+#include "optimizer/loop_parallelizer.hpp"
 
 #include <cstring>
 #include <iostream>
@@ -38,6 +39,7 @@ bool Assembler::compileToMachineCode(const IR &input)
     nextInternalJumpLabel = static_cast<std::uint32_t>(input.instructions.size() + 1);
 
     bool skipNextInstruction = false;
+    const auto &simdLoopPlan = input.simdLoopPlan;
 
     for (std::size_t index = 0; index < ir->instructions.size(); ++index)
     {
@@ -46,6 +48,23 @@ bool Assembler::compileToMachineCode(const IR &input)
         if (skipNextInstruction)
         {
             skipNextInstruction = false;
+            continue;
+        }
+
+        // ----------------------------------------------------------------
+        // Replace the planned loop with SIMD instructions when the current
+        // assembler supports it.
+        //
+        // The scalar initializer has already executed. Only the loop is
+        // replaced. If SIMD is unavailable, the regular bytecode is used.
+        // ----------------------------------------------------------------
+        const bool isPlannedSimdLoop = simdLoopPlan && index == simdLoopPlan->loopStartOffset;
+        const bool canReplaceLoop =
+            isPlannedSimdLoop && jitCompilationStack.empty() && simdLoopPlan->resultVariableSlot < input.localCount;
+
+        if (canReplaceLoop && emitSimdLoopSum(*simdLoopPlan))
+        {
+            index = simdLoopPlan->resumeOffset - 1;
             continue;
         }
 

@@ -517,7 +517,7 @@ private:
     std::optional<Assignment> total;
     const MethodCallExpr *call = nullptr;
     std::shared_ptr<Method> method;
-    SimdLoopBody simdLoopBody{};
+    SimdLoopBodyPlan simdLoopBody{};
     FloatingVariables simdVars;
     static constexpr auto allowDivision = true;
     std::vector<FloatingSimdOperand> simdArgs;
@@ -825,7 +825,7 @@ void SimdLoopPlanner::storeOuterLoopInformation()
     // --------------------------------------------------------------
     // Store the outer loop's initial index and number of iterations.
     // --------------------------------------------------------------
-    plan.indexInitialValue = outerCountedLoop->indexInitialValue;
+    plan.initialIndexValue = outerCountedLoop->indexInitialValue;
     plan.iterationCount = outerCountedLoop->iterationsCount();
 }
 
@@ -919,7 +919,7 @@ void SimdLoopPlanner::attachSimdLoopPlan()
     // --------------------------------------------------------
     outerLoop->simdLoopPlan = std::make_shared<SimdLoopPlan>(SimdLoopPlan{
         .resultVariableName = total->name,
-        .indexInitialValue = innerCountedLoop->indexInitialValue,
+        .firstLaneIndex = innerCountedLoop->indexInitialValue,
         .iterationCount = innerCountedLoop->iterationsCount(),
         .simdLoopBody = std::move(plan)});
 }
