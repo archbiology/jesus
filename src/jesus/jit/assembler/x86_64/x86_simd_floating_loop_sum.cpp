@@ -1,6 +1,8 @@
 #include "x86_assembler.hpp"
 
+#include <algorithm>
 #include <array>
+#include <optional>
 #include <bit>
 #include <cstdlib>
 #include <iostream>
@@ -37,9 +39,9 @@ bool X86Assembler::emitSimdLoopSum(const SimdLoopPlan &plan)
     constexpr auto leftOperand = YMM0;
     constexpr auto rightOperand = YMM1;
     constexpr auto exitMask = YMM0;
-    constexpr auto activeLaneMask = YMM12;
-    constexpr auto laneStepCounts = YMM13;
-    constexpr auto lowerLaneStepCounts = XMM13;
+    constexpr auto activeLaneMask = YMM2;
+    constexpr auto laneStepCounts = YMM3;
+    constexpr auto lowerLaneStepCounts = XMM3;
     constexpr auto partialStepCounts = XMM0;
     constexpr auto shiftedStepCount = XMM1;
 
@@ -115,6 +117,59 @@ bool X86Assembler::emitSimdLoopSum(const SimdLoopPlan &plan)
     };
     std::vector<ConstantValue> constantValues;
 
+    // ------------------------------------------------------------------------
+    // YMM0 and YMM1 are reserved for loading operands.
+    // YMM2 holds the active-lane mask.
+    // YMM3 holds the iteration counts.
+    //
+    // The remaining registers (YMM4–YMM15) can hold temporary slots.
+    // Assign registers to the slots with the most accesses to reduce memory loads
+    // and stores during recurrence execution.
+    // ------------------------------------------------------------------------
+    constexpr std::array recurrenceRegisters{
+        YMM4, YMM5, YMM6, YMM7, YMM8, YMM9, YMM10, YMM11, YMM12, YMM13, YMM14, YMM15};
+
+    // ------------------------------------------------------------
+    // Count how many times each temporary slot is read or written.
+    // ------------------------------------------------------------
+    std::vector<unsigned int> slotAccessCounts(body.tempSlotCount);
+    const auto countOperandRead = [&](FloatingSimdOperand operand)
+    {
+        if (!operand.isConstant)
+            slotAccessCounts[operand.slot]++;
+    };
+    for (const auto *section : {&body.opsBeforeIfThenReturn, &body.opsAfterIfThenReturn})
+    {
+        for (const auto &instruction : *section)
+        {
+            slotAccessCounts[instruction.resultSlot]++;
+            countOperandRead(instruction.left);
+
+            if (instruction.operation != FloatingSimdOperation::Copy)
+                // It's an arithmethic operation
+                countOperandRead(instruction.right);
+        }
+    }
+    countOperandRead(body.leftIfValue);
+    countOperandRead(body.rightIfValue);
+
+    // ----------------------------------------------------------
+    // Associate each selected temporary slot with a YMM register.
+    // Slots with more accesses receive registers first.
+    // Slots without an assigned register continue to use memory.
+    // ----------------------------------------------------------
+    std::vector<std::optional<SimdRegister>> registerAssignedToSlot(body.tempSlotCount);
+    for (const auto reg : recurrenceRegisters)
+    {
+        const auto mostUsed = std::max_element(slotAccessCounts.begin(), slotAccessCounts.end());
+
+        if (mostUsed == slotAccessCounts.end() || *mostUsed == 0)
+            break;
+
+        registerAssignedToSlot[mostUsed - slotAccessCounts.begin()] = reg;
+        *mostUsed = 0; // Set to zero so it not retrieved in the next iteration.
+    }
+
     // ------------------------------------------------------------
     // Returns the memory address of a 256-bit SIMD temporary slot.
     //
@@ -143,20 +198,28 @@ bool X86Assembler::emitSimdLoopSum(const SimdLoopPlan &plan)
      * @brief Emits instructions to load an operand into a four-lane YMM register.
      *
      * If the operand is a constant, the same value is copied into all four lanes.
-     * If the operand is a SIMD slot, its four existing values are loaded.
+     *
+     * If a YMM register is assigned to the slot, use that register directly.
+     * Otherwise, load the slot's four values from memory into the destination register.
      */
     const auto emitLoadFourLaneOperand = [&](SimdRegister destinationRegister, FloatingSimdOperand operand)
     {
         if (!operand.isConstant)
         {
-            // -------------------------------------------------------------
             // Then it's a slot.
-            //
+            // ------------------------------------------------------------
+            // If this slot already has a SIMD register assigned to it,
+            // use that register instead of loading the values from memory.
+            // ------------------------------------------------------------
+            if (const auto reg = registerAssignedToSlot[operand.slot])
+                return *reg;
+
+            // -------------------------------------------------------------
             // vmovupd is an AVX instruction that copies 256 bits (4 doubles)
             // from memory into a YMM register.
             // -------------------------------------------------------------
             vmovupd(destinationRegister, simd256BitSlotAddress(operand.slot));
-            return;
+            return destinationRegister;
         }
 
         // ------------------------------------------------------------------------
@@ -224,15 +287,32 @@ bool X86Assembler::emitSimdLoopSum(const SimdLoopPlan &plan)
         //     YMM0 (result):   [3.0, 6.0, 9.0, 12.0]
         // --------------------------------------------------------------------
         vbroadcastsd(destinationRegister, constantLabel);
+        return destinationRegister;
+    };
+
+    const auto storeFourLanesInTempSimdSlot = [&](unsigned slot, SimdRegister source)
+    {
+        // ---------------------------------------------
+        //  If a YMM register is assigned to the slot,
+        // copy the values directly into that register.
+        // ---------------------------------------------
+        if (const auto destination = registerAssignedToSlot[slot])
+        {
+            if (*destination != source)
+                vmovapd(*destination, source);
+        }
+        // ----------------------------------------------------------------
+        // Otherwise, stores the four values in the slot's memory location.
+        // ----------------------------------------------------------------
+        else
+            vmovupd(simd256BitSlotAddress(slot), source);
     };
 
     /**
      * @brief Emits machine instructions for a sequence of floating-point SIMD operations.
      *
      * @param maskInactiveLanesOnCopy Whether Copy results must be masked
-     *        using the active-lane mask in YMM12.
-     *
-     * Each instruction loads its left operand into YMM0.
+     *        using the active-lane mask in YMM2.
      *
      * For Copy operations:
      *   - Copies the left operand into the result.
@@ -240,10 +320,12 @@ bool X86Assembler::emitSimdLoopSum(const SimdLoopPlan &plan)
      *     mask so inactive lanes contain zero.
      *
      * For arithmetic operations:
-     *   - Loads the right operand into YMM1.
+     *   - Loads the right operand from its temporary stack slot into YMM1.
      *   - Performs the requested operation using YMM0 and YMM1.
+     *   - Stores the result in the register assigned to the result slot,
+     *     or in the result slot's stack memory if no register is assigned.
      *
-     * Finally, stores the four result values in the instruction's result slot.
+     * The result stays in its assigned register or is stored in its stack slot.
      *
      * Example:
      *   YMM0 (left):  [1.0, 2.0, 3.0, 4.0]
@@ -256,58 +338,61 @@ bool X86Assembler::emitSimdLoopSum(const SimdLoopPlan &plan)
     {
         for (const auto &instruction : instructions)
         {
-            // ---------------------------------------------------
-            // Load the 4 values from the 'left' operand into ymm0
-            // ---------------------------------------------------
-            emitLoadFourLaneOperand(leftOperand, instruction.left);
+            const auto left = emitLoadFourLaneOperand(leftOperand, instruction.left);
 
-            // ----------------------------------------------------
-            // Load the 4 values from the 'right' operand into ymm1
-            // ----------------------------------------------------
-            if (instruction.operation != FloatingSimdOperation::Copy)
-                emitLoadFourLaneOperand(rightOperand, instruction.right);
-
-            switch (instruction.operation)
+            if (instruction.operation == FloatingSimdOperation::Copy && !maskInactiveLanesOnCopy)
             {
-            case FloatingSimdOperation::Copy:
-                // ------------------------------------
-                // Apply the active-lane mask in YMM12.
-                // YMM0 = YMM0 & YMM12
-                // ------------------------------------
-                if (maskInactiveLanesOnCopy)
-                    vandpd(leftOperand, leftOperand, activeLaneMask);
-
-                break;
-            case FloatingSimdOperation::Add:
-                // ------------------
-                // YMM0 = YMM0 + YMM1
-                // ------------------
-                vaddpd(leftOperand, leftOperand, rightOperand);
-                break;
-            case FloatingSimdOperation::Subtract:
-                // ------------------
-                // YMM0 = YMM0 - YMM1
-                // ------------------
-                vsubpd(leftOperand, leftOperand, rightOperand);
-                break;
-            case FloatingSimdOperation::Multiply:
-                // ------------------
-                // YMM0 = YMM0 * YMM1
-                // ------------------
-                vmulpd(leftOperand, leftOperand, rightOperand);
-                break;
-            case FloatingSimdOperation::Divide:
-                // ------------------
-                // YMM0 = YMM0 / YMM1
-                // ------------------
-                vdivpd(leftOperand, leftOperand, rightOperand);
-                break;
+                storeFourLanesInTempSimdSlot(instruction.resultSlot, left);
+                continue;
             }
 
-            // -------------------------------------------------
-            // Move the 4 values from YMM0 to the memory address
-            // -------------------------------------------------
-            vmovupd(simd256BitSlotAddress(instruction.resultSlot), leftOperand);
+            // --------------------------------------------------------
+            // A hot result writes straight into its assigned register.
+            // --------------------------------------------------------
+            const auto resultRegister = registerAssignedToSlot[instruction.resultSlot];
+            const auto destination = resultRegister.value_or(leftOperand);
+
+            if (instruction.operation == FloatingSimdOperation::Copy)
+            {
+                // ------------------------------------
+                // Apply the active-lane mask in YMM2.
+                // destination = left & YMM2
+                // ------------------------------------
+                vandpd(destination, left, activeLaneMask);
+            }
+            else
+            {
+                const auto right = emitLoadFourLaneOperand(rightOperand, instruction.right);
+
+                switch (instruction.operation)
+                {
+                case FloatingSimdOperation::Copy:
+                    break;
+
+                case FloatingSimdOperation::Add:
+                    // --------------------------
+                    // destination = left + right
+                    // --------------------------
+                    vaddpd(destination, left, right);
+                    break;
+                case FloatingSimdOperation::Subtract:
+                    vsubpd(destination, left, right);
+                    break;
+                case FloatingSimdOperation::Multiply:
+                    vmulpd(destination, left, right);
+                    break;
+                case FloatingSimdOperation::Divide:
+                    vdivpd(destination, left, right);
+                    break;
+                }
+            }
+
+            // --------------------------------------------------
+            // If no YMM register is assigned to the result slot,
+            // store the four values in the slot's stack memory.
+            // --------------------------------------------------
+            if (!resultRegister)
+                storeFourLanesInTempSimdSlot(instruction.resultSlot, destination);
         }
     };
 
@@ -321,10 +406,10 @@ bool X86Assembler::emitSimdLoopSum(const SimdLoopPlan &plan)
     sub(stackPointer, tempStorageBytes);
 
     // ---------------------------------------------
-    // Clear all four 64-bit lanes of YMM13 to zero.
-    // YMM13 accumulates the number of iterations completed by each lane.
+    // Clear all four 64-bit lanes of YMM3 to zero.
+    // YMM3 accumulates the number of iterations completed by each lane.
     //
-    // YMM13 = YMM13 xor YMM13
+    // YMM3 = YMM3 xor YMM3
     // (0 XOR 0 = 0; 1 XOR 1 = 0)
     // ---------------------------------------------
     vpxor(laneStepCounts, laneStepCounts, laneStepCounts);
@@ -366,7 +451,7 @@ bool X86Assembler::emitSimdLoopSum(const SimdLoopPlan &plan)
     vmovd(rowIndices32, currentRowIndex);
     vpbroadcastd(rowIndices32, rowIndices32);
     vcvtdq2pd(rowIndicesAsDoubles, rowIndices32);
-    vmovupd(simd256BitSlotAddress(body.outerIndexSlot), rowIndicesAsDoubles);
+    storeFourLanesInTempSimdSlot(body.outerIndexSlot, rowIndicesAsDoubles);
     mov(remainingColumns, plan.iterationCount);
     mov(firstLaneIndex, plan.firstLaneIndex);
 
@@ -379,7 +464,7 @@ bool X86Assembler::emitSimdLoopSum(const SimdLoopPlan &plan)
     //             Ex: [0, 0, 0, 0] + [0, 1, 2, 3] = [0, 1, 2, 3]
     // 5 (vcvtdq2pd): Convert the four 32-bit column indices into four 64-bit doubles.
     //                Ex: [0.0, 1.0, 2.0, 3.0]
-    // 6 (vmovupd): save those indexes in memory (because the generated inner-loop instructions need to access them)
+    // 6 save those indexes in memory or in registers assigned to innerIndexSlot (because the generated inner-loop instructions need to access them)
     // 7: emit inner loop
     // 8: emit ops before inner loop
     // -------------------------------------------------------------------------
@@ -388,7 +473,7 @@ bool X86Assembler::emitSimdLoopSum(const SimdLoopPlan &plan)
     vpbroadcastd(columnIndices32, columnIndices32);
     vpaddd(columnIndices32, columnIndices32, vectorIndexOffsets);
     vcvtdq2pd(columnIndicesAsDoubles, columnIndices32);
-    vmovupd(simd256BitSlotAddress(body.innerIndexSlot), columnIndicesAsDoubles);
+    storeFourLanesInTempSimdSlot(body.innerIndexSlot, columnIndicesAsDoubles);
     emitSimdInstructions(body.innerLoop, false);
     emitSimdInstructions(body.opsBeforeInnerLoop, false);
 
@@ -469,11 +554,11 @@ bool X86Assembler::emitSimdLoopSum(const SimdLoopPlan &plan)
     mov(remainingRecurrenceSteps, body.maxIterations);
     bind(recurrenceLoopStart);
     emitSimdInstructions(body.opsBeforeIfThenReturn, false);
-    emitLoadFourLaneOperand(leftOperand, body.leftIfValue);
-    emitLoadFourLaneOperand(rightOperand, body.rightIfValue);
+    const auto leftIfValue = emitLoadFourLaneOperand(leftOperand, body.leftIfValue);
+    const auto rightIfValue = emitLoadFourLaneOperand(rightOperand, body.rightIfValue);
     const auto exitComparison =
         body.returnWhenLeftValueIsGreater ? OrderedComparison::Greater : OrderedComparison::Less;
-    vcmppd(exitMask, leftOperand, rightOperand, exitComparison);
+    vcmppd(exitMask, leftIfValue, rightIfValue, exitComparison);
     vandnpd(activeLaneMask, exitMask, activeLaneMask);
     // EAX receives one bit per active lane. Zero means the batch is done.
     vmovmskpd(activeLaneBits, activeLaneMask);

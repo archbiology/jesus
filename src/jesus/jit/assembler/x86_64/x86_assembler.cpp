@@ -393,6 +393,12 @@ void X86Assembler::vmovd(Register destination, SimdRegister source)
     assembler->vmovd(toAsmJit(destination), toAsmJit(source));
 }
 
+/** @brief Copies all packed double lanes between vector registers. */
+void X86Assembler::vmovapd(SimdRegister destination, SimdRegister source)
+{
+    assembler->vmovapd(toAsmJit(destination), toAsmJit(source));
+}
+
 /** @brief Loads four double-precision values from memory into a YMM register. */
 void X86Assembler::vmovupd(SimdRegister destination, MemoryOperand source)
 {

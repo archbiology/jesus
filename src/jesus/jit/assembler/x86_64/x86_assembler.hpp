@@ -133,6 +133,7 @@ private:
     // --------------------------------------------------
     void vmovd(SimdRegister destination, Register source);
     void vmovd(Register destination, SimdRegister source);
+    void vmovapd(SimdRegister destination, SimdRegister source);
     void vmovupd(SimdRegister destination, MemoryOperand source);
     void vmovupd(MemoryOperand destination, SimdRegister source);
     void vmovupd(SimdRegister destination, JumpLabel labelOfEmbeddedData);
@@ -253,8 +254,8 @@ static asmjit::x86::Vec toAsmJit(SimdRegister reg)
     case SimdRegister::XMM1:
         return xmm1;
 
-    case SimdRegister::XMM13:
-        return xmm13;
+    case SimdRegister::XMM3:
+        return xmm3;
 
     case SimdRegister::YMM0:
         return ymm0;
@@ -262,11 +263,36 @@ static asmjit::x86::Vec toAsmJit(SimdRegister reg)
     case SimdRegister::YMM1:
         return ymm1;
 
+    case SimdRegister::YMM2:
+        return ymm2;
+    case SimdRegister::YMM3:
+        return ymm3;
+    case SimdRegister::YMM4:
+        return ymm4;
+    case SimdRegister::YMM5:
+        return ymm5;
+    case SimdRegister::YMM6:
+        return ymm6;
+    case SimdRegister::YMM7:
+        return ymm7;
+    case SimdRegister::YMM8:
+        return ymm8;
+    case SimdRegister::YMM9:
+        return ymm9;
+    case SimdRegister::YMM10:
+        return ymm10;
+    case SimdRegister::YMM11:
+        return ymm11;
+
     case SimdRegister::YMM12:
         return ymm12;
 
     case SimdRegister::YMM13:
         return ymm13;
+    case SimdRegister::YMM14:
+        return ymm14;
+    case SimdRegister::YMM15:
+        return ymm15;
 
     default:
         throw std::invalid_argument("Unsupported x86-64 SIMD register");

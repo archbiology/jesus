@@ -239,9 +239,6 @@ enum class SimdRegister
     XMM12,
     YMM12,
 
-    /**
-     * @brief YMM13 accumulates the number of iterations completed by each lane.
-     */
     XMM13,
     YMM13,
 

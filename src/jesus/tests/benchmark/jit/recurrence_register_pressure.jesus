@@ -1,0 +1,65 @@
+# Benchmark: recurrence_register_pressure.jesus
+#
+# Three coupled state variables keep more SIMD values live than the original
+# two-state Mandelbrot recurrence. The 639 columns also exercise a tail batch.
+#
+# Using 10 YMM SIMD/AVX2 registers: 61 ms
+# Using 12 YMM SIMD/AVX2 registers: 28 ms
+#
+# Jesus benchmark history
+#
+# Milestones:
+#   [       ] Step 145 — Beating C++ (Mandelbrot: 13.5x faster with SIMD/AVX2, 3.220s → 0.238s)
+#
+# Results:
+#   JIT [       ]:  0.028s s
+#
+#
+# Machine:
+#   CPU: AMD Ryzen 7 5825U with Radeon Graphics
+#   Cores: 8 physical / 16 logical
+#   RAM: 32 GB
+#   OS: Ubuntu 24.04.4 LTS
+
+let there be RegisterPressureReduction:
+    purpose countSteps(cx: number, cy: number) -> number:
+        create x: number = 0.0
+        create y: number = 0.0
+        create z: number = 0.0
+        create i = 0
+        repeat while i < 160:
+            create x2: number = x * x
+            create y2: number = y * y
+            create z2: number = z * z
+            if x2 + y2 > 4.0:
+                return i
+            amen
+            y = 2.0 * x * y + cy
+            x = x2 - y2 + z2
+            z = 0.5 * z * x + cx
+            i = i + 1
+        amen
+        return 160
+    amen
+
+    purpose run() -> number:
+        create total: number = 0
+        create width: number = 639
+        create height: number = 480
+        create row: number = 0
+        repeat while row < height:
+            create col: number = 0
+            repeat while col < width:
+                create cx: number = -0.5 + col * 1.0 / width
+                create cy: number = -1.0 + row * 2.0 / height
+                total = total + my countSteps cx, cy
+                col = col + 1
+            amen
+            row = row + 1
+        amen
+        return total
+    amen
+amen
+
+create benchmark = RegisterPressureReduction()
+say benchmark run
