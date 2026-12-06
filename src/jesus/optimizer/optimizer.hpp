@@ -15,7 +15,7 @@ class Optimizer
      */
     Optimizer(bool retainClasses = false) : retainClasses(retainClasses) {}
 
-    void optimize(std::vector<std::unique_ptr<Stmt>> &program);
+    void optimize(std::vector<std::unique_ptr<Stmt>> &program, bool enableLoopParallelization = false);
 
   private:
     bool retainClasses;

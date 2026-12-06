@@ -33,7 +33,7 @@ void Faith::interpret(Interpreter &jesus, const std::string &source, const std::
     if (!skipOptimizer)
     {
         Optimizer optimizer(retainClasses);
-        optimizer.optimize(statements);
+        optimizer.optimize(statements, useJit);
     }
 
     // VM and JIT share the same platform-independent IR (the Chunk). The only

@@ -5,8 +5,9 @@
 #include "method_inliner.hpp"
 #include "deterministic_loop_optimizer.hpp"
 #include "loop_unroller.hpp"
+#include "loop_parallelizer.hpp"
 
-void Optimizer::optimize(std::vector<std::unique_ptr<Stmt>> &program)
+void Optimizer::optimize(std::vector<std::unique_ptr<Stmt>> &program, bool enableLoopParallelization)
 {
     ConstantFolder().run(program);
     ConstantPropagator().run(program);
@@ -28,4 +29,7 @@ void Optimizer::optimize(std::vector<std::unique_ptr<Stmt>> &program)
 
     LoopUnroller().run(program);
     DeadCodeEliminator(retainClasses).run(program);
+
+    if (enableLoopParallelization)
+        LoopParallelizer().run(program);
 }

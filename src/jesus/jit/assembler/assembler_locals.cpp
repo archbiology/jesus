@@ -114,6 +114,12 @@ void Assembler::recordLocalVarType(std::uint32_t index, JitValueType valueType)
     localVariableTypes[index] = valueType;
 }
 
+bool Assembler::emitStoreLocalFromOperandStack(std::uint32_t localSlot, const Slot &value)
+{
+    pushSlot(value);
+    return emitStoreLocal(Instruction{OpCode::WRITE_LOCAL, localSlot});
+}
+
 bool Assembler::emitStoreLocal(const Instruction &instruction)
 {
     if (ir == nullptr || jitCompilationStack.empty() || instruction.operand >= ir->localCount)

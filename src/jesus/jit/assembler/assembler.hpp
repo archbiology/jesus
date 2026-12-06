@@ -120,6 +120,51 @@ protected:
      */
     bool compileToMachineCode(const IR &ir);
 
+    /**
+     * @brief Generates AVX2 instructions to execute a planned loop using SIMD.
+     *
+     * Each SIMD lane processes an independent method invocation.
+     *
+     * A SIMD lane is one of the individual positions inside a SIMD vector.
+     * With AVX2, a 256-bit vector can hold four double values:
+     *      256 bits = 4 × 64 bits
+
+              AVX2 vector (256 bits)
+        ┌────────┬────────┬────────┬────────┐
+        │ Lane 0 │ Lane 1 │ Lane 2 │ Lane 3 │
+        │  64bit │  64bit │  64bit │  64bit │
+        └────────┴────────┴────────┴────────┘
+
+        Each lane processes a different method invocation, independently of the others.
+        For example, if the loop calls a method for indexes 0 through 3:
+            Lane 0 → method(0)
+            Lane 1 → method(1)
+            Lane 2 → method(2)
+            Lane 3 → method(3)
+
+     * On success, the backend writes the accumulated result to its local slot.
+     *
+     * Returns false without emitting any instructions when SIMD execution
+     * is disabled or the processor does not support AVX2.
+     */
+    virtual bool emitSimdLoopSum(const SimdLoopPlan &plan)
+    {
+        return false;
+    }
+
+    /**
+     * @brief Stores a value already placed in the first operand stack slot.
+     *
+     * Used by SIMD loop.
+     *
+     * Adds the value's type to the compiler's operand stack tracking and
+     * uses the ordinary local-store emitter to save it in the requested
+     * local variable.
+     *
+     * The machine code for the value must already be in operand stack slot zero.
+     */
+    bool emitStoreLocalFromOperandStack(std::uint32_t localSlot, const Slot &value);
+
     // ---------
     // Move data
     // ---------

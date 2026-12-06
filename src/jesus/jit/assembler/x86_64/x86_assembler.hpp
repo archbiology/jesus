@@ -35,6 +35,8 @@ private:
     void ensureJumpLabelExistsUpTo(std::uint32_t index);
 
 protected:
+    bool emitSimdLoopSum(const SimdLoopPlan &plan) override;
+
     // ---------
     // Move data
     // ---------
@@ -98,6 +100,101 @@ protected:
     void setComparisonResult(JitCondition condition, Register destination) override;
     void compareInts(Register left, Register right) override;
     void setIntComparisonResult(JitCondition condition, Register destination) override;
+
+    // ------------------------------------------------------------
+    // General-purpose register comparisons
+    // `cmd` nad `test` update CPU flags used by conditional jumps.
+    // ------------------------------------------------------------
+    void cmp(Register left, Immediate right);
+    void test(Register left, Register right);
+
+    // ------------------------------------------------------
+    // Conditional jumps based on the results of cmp and test.
+    // jmp is an unconditional jump.
+    // ------------------------------------------------------
+    using JumpLabel = std::uint32_t;
+    void jae(JumpLabel jumpTarget);
+    void ja(JumpLabel jumpTarget);
+    void jz(JumpLabel jumpTarget);
+    void jnz(JumpLabel jumpTarget);
+    void jmp(JumpLabel jumpTarget);
+
+private:
+    // ----------------------------------
+    // SIMD/AVX2 support and jump labels
+    // ----------------------------------
+    static bool supportsAvx2();
+    JumpLabel newJumpLabel();
+    void bind(JumpLabel label);
+    void embed(const void *dataToCopy, std::size_t dataSize);
+
+    // --------------------------------------------------
+    // Move data between SIMD/vector registers and memory
+    // --------------------------------------------------
+    void vmovd(SimdRegister destination, Register source);
+    void vmovd(Register destination, SimdRegister source);
+    void vmovapd(SimdRegister destination, SimdRegister source);
+    void vmovupd(SimdRegister destination, MemoryOperand source);
+    void vmovupd(MemoryOperand destination, SimdRegister source);
+    void vmovupd(SimdRegister destination, JumpLabel labelOfEmbeddedData);
+
+    // -------------------------------------------------------------------
+    // Broadcast one value to multiple lanes
+    //
+    // A SIMD lane is one of the individual positions inside a SIMD vector.
+    // With AVX2, a 256-bit vector can hold four double values (4 lanes)
+    //      256 bits = 4 × 64 bits
+    // -------------------------------------------------------------------
+    void vbroadcastsd(SimdRegister destination, JumpLabel labelOfEmbeddedData);
+    void vpbroadcastd(SimdRegister destination, SimdRegister source);
+
+    // ---------------------------------------------------------
+    // Convert four 32-bit integers into four 64-bit doubles
+    // (four values processed in parallel using a YMM register)
+    // ---------------------------------------------------------
+    void vcvtdq2pd(SimdRegister destination, SimdRegister source);
+
+    // ----------------------------------------------------
+    // SIMD comparisons and extraction of four-lane results
+    // ----------------------------------------------------
+    enum class OrderedComparison
+    {
+        Less,
+        Greater
+    };
+    void vcmppd(SimdRegister destination, SimdRegister left, SimdRegister right, OrderedComparison condition);
+    void vpcmpeqd(SimdRegister destination, SimdRegister left, SimdRegister right);
+    void vextracti128(SimdRegister destination, SimdRegister source);
+    void vpsrldq(SimdRegister destination, SimdRegister source, std::uint8_t bytes);
+    void vmovmskpd(Register destination, SimdRegister source);
+
+    // -------------------------------
+    // SIMD arithmetic (4 doubles)
+    //    destination = left op right
+    // -------------------------------
+    void vaddpd(SimdRegister destination, SimdRegister left, SimdRegister right);
+    void vsubpd(SimdRegister destination, SimdRegister left, SimdRegister right);
+    void vmulpd(SimdRegister destination, SimdRegister left, SimdRegister right);
+    void vdivpd(SimdRegister destination, SimdRegister left, SimdRegister right);
+
+    // ----------------------------------
+    // SIMD Bitwise operations (4 lanes)
+    // ----------------------------------
+    void vandpd(SimdRegister destination, SimdRegister left, SimdRegister right);
+    void vandnpd(SimdRegister destination, SimdRegister left, SimdRegister right);
+    void vpxor(SimdRegister destination, SimdRegister left, SimdRegister right);
+
+    // -----------------------------------------------------------
+    // Integer arithmetic on packed values (8 32-bit ints at once)
+    // -----------------------------------------------------------
+    void vpaddd(SimdRegister destination, SimdRegister left, JumpLabel right);
+    void vpsubq(SimdRegister destination, SimdRegister left, SimdRegister right);
+    void vpaddq(SimdRegister destination, SimdRegister left, SimdRegister right);
+
+    // --------------------------
+    // Clear upper SIMD registers
+    // --------------------------
+    void vzeroupper();
 };
 
 static asmjit::x86::Gp toAsmJit(Register reg)
@@ -130,6 +227,12 @@ static asmjit::x86::Gp toAsmJit(Register reg)
         return asmjit::x86::r8;
     case Register::R9:
         return asmjit::x86::r9;
+    case Register::R8D:
+        return r8d;
+    case Register::R10D:
+        return r10d;
+    case Register::R11D:
+        return r11d;
     case Register::RBP:
         return rbp;
     case Register::RSP:
@@ -151,8 +254,48 @@ static asmjit::x86::Vec toAsmJit(SimdRegister reg)
     case SimdRegister::XMM1:
         return xmm1;
 
+    case SimdRegister::XMM3:
+        return xmm3;
+
+    case SimdRegister::YMM0:
+        return ymm0;
+
+    case SimdRegister::YMM1:
+        return ymm1;
+
+    case SimdRegister::YMM2:
+        return ymm2;
+    case SimdRegister::YMM3:
+        return ymm3;
+    case SimdRegister::YMM4:
+        return ymm4;
+    case SimdRegister::YMM5:
+        return ymm5;
+    case SimdRegister::YMM6:
+        return ymm6;
+    case SimdRegister::YMM7:
+        return ymm7;
+    case SimdRegister::YMM8:
+        return ymm8;
+    case SimdRegister::YMM9:
+        return ymm9;
+    case SimdRegister::YMM10:
+        return ymm10;
+    case SimdRegister::YMM11:
+        return ymm11;
+
+    case SimdRegister::YMM12:
+        return ymm12;
+
+    case SimdRegister::YMM13:
+        return ymm13;
+    case SimdRegister::YMM14:
+        return ymm14;
+    case SimdRegister::YMM15:
+        return ymm15;
+
     default:
-        throw std::invalid_argument("Expected an XMM register");
+        throw std::invalid_argument("Unsupported x86-64 SIMD register");
     }
 }
 

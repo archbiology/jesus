@@ -4,6 +4,8 @@
 #include "instruction.hpp"
 #include "spirit/value.hpp"
 
+struct SimdLoopPlan;
+
 /**
  * @brief Compiled bytecode program.
  *
@@ -39,6 +41,7 @@ class Chunk
 public:
     std::vector<Instruction> instructions;
     std::vector<Value> literals;
+    std::shared_ptr<const SimdLoopPlan> simdLoopPlan;
 
     /**
      * @brief Number of local slots used by this chunk when it is a method body.

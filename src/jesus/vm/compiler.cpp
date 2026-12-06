@@ -1,4 +1,5 @@
 #include "compiler.hpp"
+#include "optimizer/loop_parallelizer.hpp"
 #include "ast/stmt/create_method_stmt.hpp"
 #include "ast/expr/get_attr_expr.hpp"
 #include "ast/expr/grouping_expr.hpp"
@@ -9,6 +10,7 @@ Chunk Compiler::compile(const std::vector<std::unique_ptr<Stmt>> &statements)
 {
     chunk.instructions.clear();
     chunk.literals.clear();
+    chunk.simdLoopPlan.reset();
 
     localSlots.clear();
     localCount = 0;
@@ -1038,6 +1040,24 @@ void Compiler::compileRepeatWhileStmt(const RepeatWhileStmt &stmt)
 
     patchJump(jumpOut);
     patchLoopJumps(loop);
+
+    if (stmt.simdLoopPlan && compilingMethodBody)
+    {
+        // ---------------------------------------------------
+        // Save the SIMD optimization information for the JIT.
+        // ---------------------------------------------------
+        const auto totalVariable = localSlots.find(stmt.simdLoopPlan->resultVariableName);
+        if (totalVariable != localSlots.end())
+        {
+            auto plan = std::make_shared<SimdLoopPlan>(*stmt.simdLoopPlan);
+
+            plan->loopStartOffset = loopStart;
+            plan->resumeOffset = currentOffset();
+            plan->resultVariableSlot = totalVariable->second;
+
+            currentChunk->simdLoopPlan = std::move(plan);
+        }
+    }
 }
 
 void Compiler::compileRepeatTimesStmt(const RepeatTimesStmt &stmt)

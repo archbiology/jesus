@@ -1,0 +1,1216 @@
+#include "loop_parallelizer.hpp"
+
+#include <algorithm>
+#include <optional>
+#include <utility>
+#include <unordered_map>
+
+#include "ast/expr/grouping_expr.hpp"
+#include "ast/expr/method_call_expr.hpp"
+#include "interpreter/runtime/method.hpp"
+#include "ast/expr/binary_expr.hpp"
+#include "ast/expr/literal_expr.hpp"
+#include "ast/expr/variable_expr.hpp"
+#include "ast/stmt/create_class_stmt.hpp"
+#include "ast/stmt/create_method_stmt.hpp"
+#include "ast/stmt/create_var_stmt.hpp"
+#include "ast/stmt/if_stmt.hpp"
+#include "ast/stmt/print_stmt.hpp"
+#include "ast/stmt/repeat_while_stmt.hpp"
+#include "ast/stmt/return_stmt.hpp"
+#include "ast/stmt/update_var_stmt.hpp"
+
+std::string SimdLoopPlan::describe() const
+{
+    return "SIMD sum of double-precision calculations, integer result, outerLoop iterations=" +
+           std::to_string(simdLoopBody.iterationCount) + ", inner iterations=" + std::to_string(iterationCount) +
+           ", iteration limit=" + std::to_string(simdLoopBody.maxIterations) +
+           " (scalar instructions: " + std::to_string(loopStartOffset) + ".." + std::to_string(resumeOffset - 1) + ")";
+}
+
+namespace
+{
+
+using namespace jit;
+using MethodBody = std::vector<std::unique_ptr<Stmt>>;
+using Constants = std::unordered_map<std::string, Value>;
+
+template <typename T> const T *expressionAs(const Expr *expr)
+{
+    // -----------------------------------------------------------
+    // Parentheses do not change the expression's type.
+    // Skip them until the expression is no longer in parentheses.
+    // These are all the same:
+    //       a + b
+    //      (a + b)
+    //     ((a + b))
+    // -----------------------------------------------------------
+    while (const auto *group = dynamic_cast<const GroupingExpr *>(expr))
+        expr = group->expression.get();
+
+    // -------------------------------------
+    // Return the requested type, or nullptr
+    // -------------------------------------
+    return dynamic_cast<const T *>(expr);
+}
+
+bool isSameVar(const Expr *expr, const std::string &name)
+{
+    const auto *variable = expressionAs<VariableExpr>(expr);
+    return variable && variable->name == name;
+}
+
+const Value *getConstantValue(const Expr *expr, const Constants &variables)
+{
+    if (const auto *literal = expressionAs<LiteralExpr>(expr))
+        return &literal->value;
+
+    if (const auto *variable = expressionAs<VariableExpr>(expr))
+    {
+        const auto value = variables.find(variable->name);
+        if (value != variables.end())
+            return &value->second;
+    }
+
+    return nullptr;
+}
+
+struct Assignment
+{
+    const std::string &name;
+    const Expr *value;
+
+    /** @brief if false, it is a var update stmt */
+    bool isVarCreation;
+};
+
+std::optional<Assignment> getAssignStmt(const Stmt &stmt)
+{
+    if (const auto *create = dynamic_cast<const CreateVarStmt *>(&stmt))
+        return Assignment{create->name, create->value.get(), true};
+
+    if (const auto *update = dynamic_cast<const UpdateVarStmt *>(&stmt))
+        return Assignment{update->name, update->value.get(), false};
+
+    return std::nullopt;
+}
+
+std::size_t readInitializerStmts(const MethodBody &body, Constants &constants)
+{
+    /**
+     * @brief next instruction after var initializations
+     */
+    std::size_t nextInstruction = 0;
+
+    for (; nextInstruction < body.size(); nextInstruction++)
+    {
+        const auto assignment = getAssignStmt(*body[nextInstruction]);
+        const bool isVarCreation = assignment && assignment->isVarCreation;
+
+        // -----------------------------------------------------
+        // If the instruction is not 'create v = c' or 'v = c'
+        // then we are 'after' initializations, and we can stop
+        // -----------------------------------------------------
+        if (!isVarCreation || constants.contains(assignment->name))
+            break;
+
+        // --------------------------------------------------
+        // If the initial values are not literals, we can't
+        // deterministically know the iterations. Let's stop.
+        // --------------------------------------------------
+        const auto *literal = expressionAs<LiteralExpr>(assignment->value);
+        if (!literal || !literal->value.IS_NUMBER)
+            break;
+
+        constants.insert_or_assign(assignment->name, literal->value);
+    }
+
+    return nextInstruction;
+}
+
+struct CountedLoop
+{
+    /**
+     * @brief `i` in `repeat while i < n:`
+     */
+    std::string indexVar;
+
+    /**
+     * @brief `n` in `repeat while i < n`
+     */
+    const Expr *loopLimit;
+
+    /**
+     * @brief Consider `i = indexInitialValue; repeat while i < stopValue: ...`
+     */
+    int indexInitialValue, stopValue;
+
+    std::uint32_t iterationsCount() const
+    {
+        return indexInitialValue < stopValue ? static_cast<std::uint32_t>(std::int64_t{stopValue} - indexInitialValue)
+                                             : 0;
+    }
+};
+
+std::optional<CountedLoop> convertToCountedLoop(const RepeatWhileStmt &loop, const Constants &variables)
+{
+    // -----------------------------------------------------------------
+    // The loop condition must have the form: index < limit.
+    // Other comparisons, such as <=, > and >=, are not supported.
+    // The loop must also have a body containing at least one statement.
+    // -----------------------------------------------------------------
+    const auto *condition = expressionAs<BinaryExpr>(loop.condition.get());
+    if (!condition || condition->op.type != TokenType::LESS || loop.body.empty())
+        return std::nullopt;
+
+    // ---------------------------------------------------------
+    // The left side of the condition identifies the loop index.
+    // It must be a variable, not a calculated expression.
+    // ---------------------------------------------------------
+    const auto *indexVar = expressionAs<VariableExpr>(condition->left.get());
+    if (!indexVar)
+        return std::nullopt;
+
+    // -----------------------------------------------------------------------
+    // Both the initial index value and the loop limit must be known integers.
+    // This allows the compiler to calculate the number of loop iterations
+    // before generating the SIMD instructions.
+    // -----------------------------------------------------------------------
+    const auto *leftValue = getConstantValue(condition->left.get(), variables);
+    const auto *rightValue = getConstantValue(condition->right.get(), variables);
+    if (!leftValue || !leftValue->IS_INT || !rightValue || !rightValue->IS_INT)
+        return std::nullopt;
+
+    // ----------------------------------------------
+    // The last statement must update the loop index.
+    // For example: i = i + 1.
+    // ----------------------------------------------
+    const auto varUpdate = getAssignStmt(*loop.body.back());
+    if (!varUpdate || varUpdate->isVarCreation || varUpdate->name != indexVar->name)
+        return std::nullopt;
+
+    // ------------------------------------------------------------------
+    // The update must add a value to the current index:
+    // i = i + value.
+    // Assignments such as i = i - 1 or i = anotherVar are not supported.
+    // ------------------------------------------------------------------
+    const auto *increment = varUpdate ? expressionAs<BinaryExpr>(varUpdate->value) : nullptr;
+    if (!increment || increment->op.type != TokenType::PLUS || !isSameVar(increment->left.get(), indexVar->name))
+        return std::nullopt;
+
+    // --------------------------------------------------------------
+    // Every iteration must advance the index by exactly one.
+    // This guarantees consecutive indexes with no gaps between them.
+    // For example: i = i + 1.
+    //
+    // TODO: address the following
+    //  i = i + 1       // Accepted
+    //  i = i + step    // Rejected, even if step is known to be 1
+    //  i = 1 + i       // Rejected
+    // --------------------------------------------------------------
+    constexpr int unitStep = 1;
+    const auto *unit = increment ? expressionAs<LiteralExpr>(increment->right.get()) : nullptr;
+    if (!unit || !unit->value.IS_INT || unit->value.intValue != unitStep)
+        return std::nullopt;
+
+    // --------------------------------------------
+    // The loop index cannot also be its own limit.
+    // For example: repeat while i < i.
+    // --------------------------------------------
+    if (isSameVar(condition->right.get(), indexVar->name))
+        return std::nullopt;
+
+    return CountedLoop{indexVar->name, condition->right.get(), leftValue->intValue, rightValue->intValue};
+}
+
+std::optional<Assignment> getLoopAccumulation(const Stmt &statement, const Constants &values, const CountedLoop &loop)
+{
+    const auto total = getAssignStmt(statement);
+
+    // --------------------------------------------------
+    // The total must be updated, not declared, and must
+    // have an initial value before the loop starts.
+    // --------------------------------------------------
+    if (!total || total->isVarCreation || !values.contains(total->name))
+        return std::nullopt;
+
+    // -------------------------------------------------------------------
+    // The accumulator/total cannot also be the loop index or its limit.
+    // The loop index is updated by the counted-loop logic, and
+    // changing the limit would invalidate the calculated iteration count.
+    // -------------------------------------------------------------------
+    if (total->name == loop.indexVar || isSameVar(loop.loopLimit, total->name))
+        return std::nullopt;
+
+    // -------------------------------------------
+    // Accept only: total = total + value
+    // Example: total = total + mandelbrot(cx, cy)
+    // -------------------------------------------
+    const auto *addition = expressionAs<BinaryExpr>(total->value);
+    if (!addition || addition->op.type != TokenType::PLUS || !isSameVar(addition->left.get(), total->name))
+        return std::nullopt;
+
+    constexpr auto isCreation = false;
+    return Assignment{total->name, addition->right.get(), isCreation};
+}
+
+FloatingSimdOperand toSimdNumber(const Value &value)
+{
+    return {.constant = value.doubleValue, .isConstant = true, .isDouble = value.IS_DOUBLE};
+}
+
+/**
+ * @brief Limit each SIMD plan to 128 temporary storage slots.
+ *
+ * A slot is a position used by the compiler to store a value during
+ * SIMD calculations. It is NOT a CPU register such as ymm0.
+ * The compiler later decides how these values are placed in actual
+ * CPU registers or other storage when generating machine code.
+ *
+ * Each slot represents one AVX vector containing four double-precision
+ * numbers. Each number occupies 8 bytes, so one slot represents 32 bytes.
+ *       4 doubles × 8 bytes (64 bits) = 32 bytes = one 256-bit AVX vector
+ *
+ * The limit of 128 slots therefore represents at most 4,096 bytes (4 KiB)
+ * of SIMD values:
+ *       128 slots * 4 numbers * 8 bytes = 4,096 bytes
+ *
+ * The value 128 is an implementation limit, not an AVX2 hardware restriction.
+ * A larger value, such as 142, is also possible, but would allow larger
+ * SIMD plans to be generated. Plans exceeding this limit are left to
+ * ordinary execution instead of being converted to SIMD.
+ */
+constexpr unsigned maxTemporarySlots = 128;
+
+using FloatingVariables = std::unordered_map<std::string, FloatingSimdOperand>;
+
+std::optional<FloatingSimdOperand> convertExpressionToFloatingSimd(
+    const Expr *expr,
+    const FloatingVariables &simdVars,
+    std::vector<FloatingSimdInstruction> &simdLoop,
+    unsigned &tempSlotCount,
+    bool allowDivision)
+{
+    //  -------------------------------------------------------------------------
+    // A numeric literal can be used directly without generating an instruction.
+    //  -------------------------------------------------------------------------
+    if (const auto *literal = expressionAs<LiteralExpr>(expr); literal && literal->value.IS_NUMBER)
+        return toSimdNumber(literal->value);
+
+    // --------------------------------------------------------------------------------
+    // A variable can be used only if it already has a value in the SIMD variables map.
+    // Its operand tells us whether that value is a constant or stored in a SIMD slot.
+    // --------------------------------------------------------------------------------
+    if (const auto *variable = expressionAs<VariableExpr>(expr))
+    {
+        const auto value = simdVars.find(variable->name);
+        return value == simdVars.end() ? std::nullopt : std::optional{value->second};
+    }
+
+    // -------------------------------------------------------------------------------
+    // Only binary arithmetic expressions are supported beyond literals and variables.
+    // Other expressions cannot be converted here.
+    // -------------------------------------------------------------------------------
+    const auto *binary = expressionAs<BinaryExpr>(expr);
+    if (!binary)
+        return std::nullopt;
+
+    FloatingSimdOperation operation;
+    switch (binary->op.type)
+    {
+    case TokenType::PLUS:
+        operation = FloatingSimdOperation::Add;
+        break;
+    case TokenType::MINUS:
+        operation = FloatingSimdOperation::Subtract;
+        break;
+    case TokenType::STAR:
+        operation = FloatingSimdOperation::Multiply;
+        break;
+    case TokenType::SLASH:
+        operation = FloatingSimdOperation::Divide;
+        break;
+    default:
+        // ----------------------------------------------------------------------
+        // Operators other than the four supported arithmetic operations
+        // cannot be represented by the current floating-point SIMD instructions.
+        // ----------------------------------------------------------------------
+        return std::nullopt;
+    }
+
+    // -----------------------------------------------------------------------
+    // Convert both operands before generating the instruction.
+    // If either expression is unsupported, or there is no slot for the result,
+    // the complete arithmetic expression cannot be converted.
+    // -----------------------------------------------------------------------
+    const auto left =
+        convertExpressionToFloatingSimd(binary->left.get(), simdVars, simdLoop, tempSlotCount, allowDivision);
+    const auto right =
+        convertExpressionToFloatingSimd(binary->right.get(), simdVars, simdLoop, tempSlotCount, allowDivision);
+    if (!left || !right || tempSlotCount >= maxTemporarySlots)
+        return std::nullopt;
+
+    if (operation == FloatingSimdOperation::Divide)
+    {
+        if (!allowDivision || !right->isConstant || right->constant == 0.0)
+            return std::nullopt;
+    }
+    // ---------------------------------------------------------------------------
+    // If both operands are integers, their original operation would use
+    // integer arithmetic, which can overflow before conversion to floating point.
+    // SIMD floating-point arithmetic would produce a different result.
+    // ---------------------------------------------------------------------------
+    else if (!left->isDouble && !right->isDouble)
+        return std::nullopt;
+
+    // -----------------------------------------------------------------------
+    // Store the result in a new slot and return an operand that refers to it.
+    // -----------------------------------------------------------------------
+    const auto destination = tempSlotCount++;
+    simdLoop.push_back({*left, *right, operation, destination});
+
+    return FloatingSimdOperand{.slot = destination, .isDouble = true};
+}
+
+// ----------------------------------------------------------------------
+// Track temporary SIMD values separately from VM variable slots.
+// Variables that are updated on each loop iteration must keep the same
+// storage slot, so their values can be read again on the next iteration.
+// ----------------------------------------------------------------------
+bool convertAssignmentToSimd(
+    const Assignment &assignment,
+    FloatingVariables &simdVars,
+    const std::unordered_map<std::string, unsigned int> &persistentVarSlots,
+    std::vector<FloatingSimdInstruction> &simdLoop,
+    unsigned int &tempSlotCount,
+    bool allowDivision)
+{
+    // ----------------------------------------------------------------------
+    // A declaration must introduce a new SIMD variable.
+    // An update must refer to a variable that already has a VM storage slot.
+    // Reject declarations that reuse a name and updates to variables outside
+    // the persistentVarSlots being tracked by this conversion.
+    // ----------------------------------------------------------------------
+    if (assignment.isVarCreation ? simdVars.contains(assignment.name) : !persistentVarSlots.contains(assignment.name))
+        return false;
+
+    const auto firstOperation = simdLoop.size();
+    const auto value =
+        convertExpressionToFloatingSimd(assignment.value, simdVars, simdLoop, tempSlotCount, allowDivision);
+
+    // ---------------------------------------------------
+    // The expression must produce a floating-point value.
+    // ---------------------------------------------------
+    if (!value || !value->isDouble)
+        return false;
+
+    if (assignment.isVarCreation)
+    {
+        // ------------------------------------------------------------------
+        // If the declaration only reads an existing value, that value may
+        // change during the next loop iteration. Copy it into a new SIMD slot
+        // so this variable keeps the value it had when it was declared.
+        // ------------------------------------------------------------------
+        if (!value->isConstant && firstOperation == simdLoop.size() && tempSlotCount < maxTemporarySlots)
+        {
+            simdLoop.push_back(FloatingSimdInstruction::Copy(tempSlotCount, *value));
+            simdVars.emplace(assignment.name, FloatingSimdOperand{.slot = tempSlotCount++, .isDouble = true});
+        }
+        //  ------------------------------------------------------
+        // The value needs a copy, but no SIMD slot is available.
+        //  ------------------------------------------------------
+        else if (!value->isConstant && firstOperation == simdLoop.size())
+            return false;
+
+        // -----------------------------------------------------------------
+        // A constant or a value calculated by new SIMD instructions can be
+        // referenced directly; no additional copy is needed.
+        // -----------------------------------------------------------------
+        else
+            simdVars.emplace(assignment.name, *value);
+
+        return true;
+    }
+
+    const auto destination = persistentVarSlots.at(assignment.name);
+
+    // ------------------------------------------------------------------
+    // The expression generated one or more instructions. Make its final
+    // instruction write directly to the variable's existing persistentVarSlots slot.
+    // This avoids keeping an extra temporary result slot.
+    // ------------------------------------------------------------------
+    if (simdLoop.size() > firstOperation)
+    {
+        simdLoop.back().resultSlot = destination;
+        --tempSlotCount;
+    }
+    // ------------------------------------------------------------------
+    // The expression produced an existing value or constant without
+    // generating an instruction. Copy it into the variable's persistentVarSlots slot.
+    // ------------------------------------------------------------------
+    else
+        simdLoop.push_back(FloatingSimdInstruction::Copy(destination, *value));
+
+    return true;
+}
+
+class SimdLoopPlanner
+{
+public:
+    SimdLoopPlanner(const CreateClassStmt &klass, const MethodBody &body) : klass(klass), body(body)
+    {
+    }
+
+    void plan();
+
+private:
+    void readInitializers();
+    bool validateOnlyTwoStatementsRemain() const;
+    bool findOuterLoop();
+    bool convertOuterLoopToCountedLoop();
+
+    bool planSimdNestedLoop();
+    bool validateOuterLoopHasThreeStatements() const;
+    bool readInnerLoopInitializer();
+    bool findInnerLoop();
+    void convertInnerLoopToCountedLoop();
+    bool validateInnerLoopIndex() const;
+    bool findAccumulatorUpdate();
+    bool validateAccumulator() const;
+    bool validateFinalResultStatement() const;
+    void findCalledMethod();
+    bool validateMethodCall() const;
+    void initializeSimdPlan();
+    bool convertInnerLoopDeclarations();
+    bool convertMethodArguments();
+    void storeOuterLoopInformation();
+    void storeInitialAccumulatorValue();
+    void attachSimdLoopPlan();
+
+    bool planMethodSimdLoop();
+    void readMethodInitializers();
+    bool validateMethodStructure() const;
+    void findMethodLoop();
+    void convertMethodLoopToCountedLoop();
+    bool validateMethodLoop() const;
+    bool associateMethodArguments();
+    bool allocatePersistentVarSlots();
+    bool convertCalculationsBeforeIfThenReturn();
+    bool convertIfThenReturnCondition();
+    bool convertCalculationsAfterIfThenReturn();
+    bool validateIfThenReturnWasFound() const;
+    bool convertMethodCalculations();
+    bool convertEarlyReturnCondition(const IfStmt *exit);
+
+    const CreateClassStmt &klass;
+    const MethodBody &body;
+    Constants initialVars;
+    std::size_t nextInstruction = 0;
+    RepeatWhileStmt *outerLoop = nullptr;
+    std::optional<CountedLoop> outerCountedLoop;
+    Constants innerValues;
+    std::optional<Assignment> innerInitializer;
+    const RepeatWhileStmt *innerLoop = nullptr;
+    std::optional<CountedLoop> innerCountedLoop;
+    // The accumulation and the index increment are the last two statements.
+    static constexpr std::size_t innerTailStatements = 2;
+    std::optional<Assignment> total;
+    const MethodCallExpr *call = nullptr;
+    std::shared_ptr<Method> method;
+    SimdLoopBodyPlan simdLoopBody{};
+    FloatingVariables simdVars;
+    static constexpr auto allowDivision = true;
+    std::vector<FloatingSimdOperand> simdArgs;
+
+    Constants initial;
+    const RepeatWhileStmt *loop = nullptr;
+    std::optional<CountedLoop> countedLoop;
+    std::unordered_map<std::string, unsigned> persistentVarSlots;
+    std::vector<FloatingSimdInstruction> *section = nullptr;
+    std::size_t calculationIndex = 0;
+};
+
+void SimdLoopPlanner::plan()
+{
+    readInitializers();
+
+    if (!validateOnlyTwoStatementsRemain())
+        return;
+
+    if (!findOuterLoop())
+        return;
+
+    if (!convertOuterLoopToCountedLoop())
+        return;
+
+    planSimdNestedLoop();
+}
+
+void SimdLoopPlanner::readInitializers()
+{
+    nextInstruction = readInitializerStmts(body, initialVars);
+}
+
+bool SimdLoopPlanner::validateOnlyTwoStatementsRemain() const
+{
+    // -----------------------------------------------------------------------
+    // Supported method structure:
+    //
+    //     create total = 0
+    //     create rows = 100
+    //
+    //     # Initializatinos finished
+    //
+    //  1: repeat while i < rows:
+    //         ...
+    //     amen
+    //
+    //  2: return total
+    //
+    // Initializers must come first, followed by exactly one outer loop
+    // and one final statement that uses the loop's result.
+    //
+    // Methods without a loop or without a final statement are not candidates
+    // for this SIMD parallelization.
+    // -----------------------------------------------------------------------
+    constexpr std::size_t simdLoopBodyStatements = 2;
+    const auto emptyBody = nextInstruction == body.size();
+    return !emptyBody && nextInstruction + simdLoopBodyStatements == body.size();
+}
+
+bool SimdLoopPlanner::findOuterLoop()
+{
+    // ------------------------------------------------------------------------
+    // The first statement after the initializers must be the outer loop.
+    // It must follow the counted-loop structure supported by the SIMD planner.
+    // ------------------------------------------------------------------------
+    outerLoop = dynamic_cast<RepeatWhileStmt *>(body[nextInstruction].get());
+    return outerLoop != nullptr;
+}
+
+bool SimdLoopPlanner::convertOuterLoopToCountedLoop()
+{
+    outerCountedLoop = convertToCountedLoop(*outerLoop, initialVars);
+    return outerCountedLoop.has_value();
+}
+
+bool SimdLoopPlanner::planSimdNestedLoop()
+{
+    if (!validateOuterLoopHasThreeStatements())
+        return false;
+
+    if (!readInnerLoopInitializer())
+        return false;
+
+    if (!findInnerLoop())
+        return false;
+
+    convertInnerLoopToCountedLoop();
+    if (!validateInnerLoopIndex())
+        return false;
+
+    if (!findAccumulatorUpdate())
+        return false;
+
+    if (!validateAccumulator())
+        return false;
+
+    if (!validateFinalResultStatement())
+        return false;
+
+    findCalledMethod();
+    if (!validateMethodCall())
+        return false;
+
+    initializeSimdPlan();
+    if (!convertInnerLoopDeclarations())
+        return false;
+
+    if (!convertMethodArguments())
+        return false;
+
+    // ---------------------------------------------------------------
+    // The called method must match the supported repeated-calculation
+    // pattern, including its counted loop and optional early return.
+    // ---------------------------------------------------------------
+    if (!planMethodSimdLoop())
+        return false;
+
+    storeOuterLoopInformation();
+    storeInitialAccumulatorValue();
+    attachSimdLoopPlan();
+
+    return true;
+}
+
+bool SimdLoopPlanner::validateOuterLoopHasThreeStatements() const
+{
+    // --------------------------------------------------
+    // Supported structure:
+    //
+    //     create total = 0
+    //     create i = 0
+    //
+    //     repeat while i < rows:
+    //         create j = 0
+    //
+    //         repeat while j < columns:
+    //             create x = ...
+    //             create y = ...
+    //             total = total + self.calculate(x, y)
+    //             j = j + 1
+    //         amen
+    //
+    //         i = i + 1
+    //     amen
+    //
+    //     return total
+    // --------------------------------------------------
+    // The outer loop must have exactly three statements:
+    //
+    //  1:  create j = 0
+    //  2:  repeat while j < columns:
+    //        total = total + func(a,b)
+    //        j = j + 1
+    //     amen
+    //  3: i = i + 1
+    //
+    // The first statement initializes the inner loop index, the second
+    // is the inner loop, and the third advances the outer loop index.
+    // Additional statements are not supported because this plan only
+    // translates these three parts into SIMD calculations.
+    // --------------------------------------------------
+    return outerLoop->body.size() == 3;
+}
+
+bool SimdLoopPlanner::readInnerLoopInitializer()
+{
+    innerValues = initialVars;
+
+    // ---------------------------------------------------------------
+    // The inner loop index must be initialized inside the outer loop.
+    // This resets it on every outer-loop iteration (j=0).
+    //
+    // For example, j must be initialized to 0 each time a new row
+    // is processed, rather than continuing from the previous row.
+    //
+    // readInitializerStmts returns 1 only when the first statement
+    // is a supported literal initializer.
+    // ---------------------------------------------------------------
+    if (readInitializerStmts(outerLoop->body, innerValues) != 1)
+        return false;
+
+    if (const auto assignment = getAssignStmt(*outerLoop->body[0]))
+        innerInitializer.emplace(*assignment);
+
+    return true;
+}
+
+bool SimdLoopPlanner::findInnerLoop()
+{
+    // ---------------------------------------------------------------
+    // The second outer-loop statement must be the inner counted loop.
+    // ---------------------------------------------------------------
+    innerLoop = dynamic_cast<const RepeatWhileStmt *>(outerLoop->body[1].get());
+    return innerLoop != nullptr;
+}
+
+void SimdLoopPlanner::convertInnerLoopToCountedLoop()
+{
+    innerCountedLoop = convertToCountedLoop(*innerLoop, innerValues);
+}
+
+bool SimdLoopPlanner::validateInnerLoopIndex() const
+{
+    // ----------------------------------------------------------
+    // The inner loop must must be the accumulation and increment
+    //
+    // Its last two statements must be:
+    //
+    //     total = total + calculation(...)
+    //     j = j + 1
+    //
+    // The accumulation is translated into SIMD simdLoop, while
+    // the final increment is handled by the counted-loop plan.
+    // Let's make sure the 'j' indexVar is the same 'j=0'
+    // ----------------------------------------------------------
+    return innerInitializer && innerCountedLoop && innerCountedLoop->indexVar == innerInitializer->name &&
+           innerLoop->body.size() >= innerTailStatements;
+}
+
+bool SimdLoopPlanner::findAccumulatorUpdate()
+{
+    // ----------------------------------------------------------------
+    // The statement immediately before the inner index increment
+    // must add a calculation's result to an existing integer variable.
+    //   total = total + calc(...)
+    // ----------------------------------------------------------------
+    const auto accumulation = getLoopAccumulation(
+        *innerLoop->body[innerLoop->body.size() - innerTailStatements], initialVars, *innerCountedLoop);
+
+    if (!accumulation)
+        return false;
+
+    total.emplace(*accumulation);
+
+    return true;
+}
+
+bool SimdLoopPlanner::validateAccumulator() const
+{
+    // ------------------------------------------------------------
+    // The accumulator cannot also be either loop's index or limit.
+    // In particular, the inner loop limit cannot depend directly
+    // on the outer index: its iteration count must remain constant
+    // across all outer-loop iterations.
+    //
+    // The accumulator must be an integer because this plan produces
+    // an integer result from the accumulated calculations.
+    // ------------------------------------------------------------
+    return outerCountedLoop->indexVar != total->name && !isSameVar(outerCountedLoop->loopLimit, total->name) &&
+           !isSameVar(innerCountedLoop->loopLimit, outerCountedLoop->indexVar) && initialVars.at(total->name).IS_INT;
+}
+
+bool SimdLoopPlanner::validateFinalResultStatement() const
+{
+    // -----------------------------------------------------------
+    // After the outer loop, the program must return or print the
+    // total/accumulator. Other statements are not supported as
+    // the final use of the accumulated result.
+    // -----------------------------------------------------------
+    const auto &lastStmt = *body.back();
+    const auto *result = dynamic_cast<const ReturnStmt *>(&lastStmt);
+    const auto *print = dynamic_cast<const PrintStmt *>(&lastStmt);
+
+    return isSameVar(result ? result->value.get() : print ? print->message.get() : nullptr, total->name);
+}
+
+void SimdLoopPlanner::findCalledMethod()
+{
+    // ----------------------------------------------------------
+    // The accumulated calculation must be a method call on self.
+    // ----------------------------------------------------------
+    call = expressionAs<MethodCallExpr>(total->value);
+    method = call ? std::dynamic_pointer_cast<Method>(call->method) : nullptr;
+}
+
+bool SimdLoopPlanner::validateMethodCall() const
+{
+    // -----------------------------------------------------------------
+    // The method must have a definition, must be called on the current
+    // object, and must belong to the class containing the outer loop.
+    // This prevents optimizing calls to unrelated objects or methods
+    // whose definitions are not available to this planner.
+    // -----------------------------------------------------------------
+    if (!method || !method->definition || !isSameVar(call->object.get(), SELF_VARIABLE) ||
+        !std::ranges::any_of(klass.body, [&](const auto &member) { return member.get() == method->definition; }))
+        return false;
+
+    // ----------------------------------------------------------------
+    // The SIMD planner uses the method's arguments in parameter order.
+    // Explicit argument indices are accepted only when they match that
+    // order (0, 1, 2, ...).
+    // ----------------------------------------------------------------
+    for (std::size_t i = 0; i < call->argIndices.size(); ++i)
+        if (call->argIndices[i] != i)
+            return false;
+
+    return true;
+}
+
+void SimdLoopPlanner::storeOuterLoopInformation()
+{
+    auto &plan = simdLoopBody;
+
+    // --------------------------------------------------------------
+    // Store the outer loop's initial index and number of iterations.
+    // --------------------------------------------------------------
+    plan.initialIndexValue = outerCountedLoop->indexInitialValue;
+    plan.iterationCount = outerCountedLoop->iterationsCount();
+}
+
+void SimdLoopPlanner::storeInitialAccumulatorValue()
+{
+    auto &plan = simdLoopBody;
+
+    // ----------------------------------------------------------------
+    // Preserve the accumulator's initial value for the SIMD execution.
+    //  ---------------------------------------------------------------
+    plan.initialAccumulatorValue = static_cast<std::uint32_t>(initialVars.at(total->name).intValue);
+}
+
+void SimdLoopPlanner::initializeSimdPlan()
+{
+    auto &plan = simdLoopBody;
+    plan.outerIndexSlot = plan.tempSlotCount++;
+    plan.innerIndexSlot = plan.tempSlotCount++;
+
+    // -------------------------------------------------------------------
+    // Make the method's initial numeric variables available as constants
+    // when translating the calculations inside the inner loop.
+    // The accumulator is excluded because it is handled separately.
+    // -------------------------------------------------------------------
+    for (const auto &[name, value] : initialVars)
+        if (name != total->name)
+            simdVars.emplace(name, toSimdNumber(value));
+
+    // ------------------------------------------------------------
+    // The loop indexes are stored in dedicated SIMD storage slots.
+    // ------------------------------------------------------------
+    simdVars.insert_or_assign(outerCountedLoop->indexVar, FloatingSimdOperand{.slot = plan.outerIndexSlot});
+    simdVars.insert_or_assign(innerCountedLoop->indexVar, FloatingSimdOperand{.slot = plan.innerIndexSlot});
+}
+
+bool SimdLoopPlanner::convertInnerLoopDeclarations()
+{
+    auto &plan = simdLoopBody;
+
+    // -----------------------------------------------------------
+    // Every statement before the accumulation and index increment
+    // must be a variable declaration that can be translated into
+    // floating-point SIMD calculations.
+    // -----------------------------------------------------------
+    for (std::size_t i = 0; i + innerTailStatements < innerLoop->body.size(); ++i)
+    {
+        const auto assignment = getAssignStmt(*innerLoop->body[i]);
+        if (!assignment || !assignment->isVarCreation || assignment->name == total->name ||
+            !convertAssignmentToSimd(
+                *assignment,
+                simdVars,
+                /*persistentVarSlots*/ {},
+                plan.innerLoop,
+                plan.tempSlotCount,
+                allowDivision))
+
+            return false;
+    }
+
+    return true;
+}
+
+bool SimdLoopPlanner::convertMethodArguments()
+{
+    auto &plan = simdLoopBody;
+
+    // -------------------------------------------------------
+    // Translate the method arguments into SIMD calculations.
+    // Every argument must produce a double-precision operand.
+    // -------------------------------------------------------
+    for (const auto &argument : call->args)
+    {
+        const auto operand = convertExpressionToFloatingSimd(
+            argument.get(), simdVars, plan.innerLoop, plan.tempSlotCount, allowDivision);
+
+        if (!operand || !operand->isDouble)
+            return false;
+
+        simdArgs.push_back(*operand);
+    }
+
+    return true;
+}
+
+void SimdLoopPlanner::attachSimdLoopPlan()
+{
+    auto &plan = simdLoopBody;
+    // --------------------------------------------------------
+    // Attach the SIMD plan to the outer loop.
+    // JIT can use this plan instead of running the normal loop
+    // --------------------------------------------------------
+    outerLoop->simdLoopPlan = std::make_shared<SimdLoopPlan>(SimdLoopPlan{
+        .resultVariableName = total->name,
+        .firstLaneIndex = innerCountedLoop->indexInitialValue,
+        .iterationCount = innerCountedLoop->iterationsCount(),
+        .simdLoopBody = std::move(plan)});
+}
+
+bool SimdLoopPlanner::planMethodSimdLoop()
+{
+    readMethodInitializers();
+
+    if (!validateMethodStructure())
+        return false;
+
+    findMethodLoop();
+    convertMethodLoopToCountedLoop();
+    if (!validateMethodLoop())
+        return false;
+
+    simdLoopBody.maxIterations = countedLoop->iterationsCount();
+
+    // ----------------------------------------------------------------------
+    // The arguments supplied to the method being optimized have already been
+    // converted into SIMD operands. However, the method has its own local
+    // variables, so discard the previous method's variable-to-slot bindings
+    // before associating this method's parameters with its own SIMD slots.
+    // ----------------------------------------------------------------------
+    simdVars.clear();
+    if (!associateMethodArguments())
+        return false;
+
+    if (!allocatePersistentVarSlots())
+        return false;
+
+    if (!convertCalculationsBeforeIfThenReturn())
+        return false;
+
+    if (!convertIfThenReturnCondition())
+        return false;
+
+    if (!convertCalculationsAfterIfThenReturn())
+        return false;
+
+    return validateIfThenReturnWasFound();
+}
+
+void SimdLoopPlanner::readMethodInitializers()
+{
+    const auto &body = method->definition->body;
+    nextInstruction = readInitializerStmts(body, initial);
+}
+
+bool SimdLoopPlanner::validateMethodStructure() const
+{
+    const auto &body = method->definition->body;
+
+    // ------------------------------------------------------------------
+    // After the initializers, a recurrence has a loop and a final return.
+    //
+    // Supported method structure:
+    //
+    //     create x = 0.0
+    //     create y = 0.0
+    //
+    //     repeat while i < limit:
+    //         x = x + ...
+    //
+    //         if x > limit:
+    //             return i
+    //         amen
+    //
+    //         y = y + ...
+    //         i = i + 1
+    //     amen
+    //
+    //     return limit
+    //
+    // Initializers must come first, followed by exactly one counted loop
+    // and one final return. The loop must contain exactly one early-return
+    // if statement, with calculations both before and after that check.
+    // ----------------------------------------------------------------
+    // The method must have a parameter list and exactly two statements
+    // after its initializers: the loop and the final return.
+    // ----------------------------------------------------------------
+    constexpr std::size_t recurrenceStatements = 2;
+    return body.size() == nextInstruction + recurrenceStatements && method->definition->params;
+}
+
+void SimdLoopPlanner::findMethodLoop()
+{
+    const auto &body = method->definition->body;
+    loop = dynamic_cast<const RepeatWhileStmt *>(body[nextInstruction].get());
+}
+
+void SimdLoopPlanner::convertMethodLoopToCountedLoop()
+{
+    countedLoop = loop ? convertToCountedLoop(*loop, initial) : std::nullopt;
+}
+
+bool SimdLoopPlanner::validateMethodLoop() const
+{
+    const auto &body = method->definition->body;
+    const auto *last = dynamic_cast<const ReturnStmt *>(body.back().get());
+    const Value *lastValue = last ? getConstantValue(last->value.get(), {}) : nullptr;
+
+    // ------------------------------------------------------------------------
+    // The loop index must start at zero so its final value equals the
+    // number of completed iterations. The limit cannot be negative.
+    // The method's final return must be a constant integer equal to that limit.
+    // ------------------------------------------------------------------------
+    return countedLoop && countedLoop->indexInitialValue == 0 && countedLoop->stopValue >= 0 && lastValue &&
+           lastValue->IS_INT && lastValue->intValue == countedLoop->stopValue;
+}
+
+bool SimdLoopPlanner::associateMethodArguments()
+{
+    const auto params = method->definition->params->getParameterNames();
+
+    // -------------------------------------------------------------------
+    // Every method parameter must have a corresponding SIMD argument.
+    // The loop index cannot also be a parameter because the counted-loop
+    // plan manages that index separately.
+    // -------------------------------------------------------------------
+    if (params.size() != simdArgs.size() || std::ranges::find(params, countedLoop->indexVar) != params.end())
+        return false;
+
+    for (std::size_t i = 0; i < params.size(); ++i)
+        simdVars.emplace(params[i], simdArgs[i]);
+
+    return true;
+}
+
+bool SimdLoopPlanner::allocatePersistentVarSlots()
+{
+    auto &plan = simdLoopBody;
+    const auto &body = method->definition->body;
+
+    // --------------------------------------------------------------------
+    // Allocate storage for initialized variables in their original source
+    // order. This keeps the generated SIMD plan deterministic.
+    // --------------------------------------------------------------------
+    for (std::size_t i = 0; i < nextInstruction; ++i)
+    {
+        const auto initializer = getAssignStmt(*body[i]);
+        const auto &value = initial.at(initializer->name);
+
+        // ------------------------------------------------
+        // The counted-loop plan already manages its index,
+        // so it does not need another SIMD storage slot.
+        // ------------------------------------------------
+        if (initializer->name == countedLoop->indexVar)
+            continue;
+
+        // ----------------------------------------------------------------
+        // Only double variables can be kept as SIMD persistentVarSlots.
+        // Their names must not conflict with parameters, and their storage
+        // cannot overlap the loop limit or exceed the available slot count.
+        // ----------------------------------------------------------------
+        if (!value.IS_DOUBLE || simdVars.contains(initializer->name) || plan.tempSlotCount >= maxTemporarySlots ||
+            isSameVar(countedLoop->loopLimit, initializer->name))
+            return false;
+
+        const auto slot = plan.tempSlotCount++;
+        persistentVarSlots.emplace(initializer->name, slot);
+        simdVars.emplace(initializer->name, FloatingSimdOperand{.slot = slot, .isDouble = true});
+        plan.opsBeforeInnerLoop.push_back(FloatingSimdInstruction::Copy(slot, toSimdNumber(value)));
+    }
+
+    return true;
+}
+
+bool SimdLoopPlanner::convertCalculationsBeforeIfThenReturn()
+{
+    section = &simdLoopBody.opsBeforeIfThenReturn;
+    return convertMethodCalculations();
+}
+
+bool SimdLoopPlanner::convertIfThenReturnCondition()
+{
+    if (calculationIndex + 1 == loop->body.size())
+        return true; // Let the final check reject a missing early return.
+
+    const auto *exit = dynamic_cast<const IfStmt *>(loop->body[calculationIndex].get());
+    if (!exit || !convertEarlyReturnCondition(exit))
+        return false;
+
+    ++calculationIndex;
+    return true;
+}
+
+bool SimdLoopPlanner::convertCalculationsAfterIfThenReturn()
+{
+    return convertMethodCalculations();
+}
+
+bool SimdLoopPlanner::validateIfThenReturnWasFound() const
+{
+    const auto &plan = simdLoopBody;
+    // -----------------------------------------------------------------
+    // The method must contain the required early-return check.
+    // Without it, there would be no opsAfterIfThenReturn section.
+    // -----------------------------------------------------------------
+    return section == &plan.opsAfterIfThenReturn;
+}
+
+bool SimdLoopPlanner::convertMethodCalculations()
+{
+    auto &plan = simdLoopBody;
+
+    // ----------------------------------------------
+    // The final loop statement increments the index.
+    // The counted-loop plan handles that increment,
+    // so it must not become a SIMD calculation.
+    // ----------------------------------------------
+    for (; calculationIndex + 1 < loop->body.size(); ++calculationIndex)
+    {
+        const auto i = calculationIndex;
+        if (const auto *exit = dynamic_cast<const IfStmt *>(loop->body[i].get()))
+        {
+            if (section == &plan.opsBeforeIfThenReturn)
+                break; // The next planning step converts this condition.
+
+            return convertEarlyReturnCondition(exit); // A second condition is rejected.
+        }
+
+        const auto assignment = getAssignStmt(*loop->body[i]);
+
+        // ----------------------------------------------------------
+        // Every other statement must be an assignment that can be
+        // converted to SIMD instructions. The loop index is managed
+        // separately and cannot be assigned here.
+        // ----------------------------------------------------------
+        if (!assignment || assignment->name == countedLoop->indexVar ||
+            !convertAssignmentToSimd(*assignment, simdVars, persistentVarSlots, *section, plan.tempSlotCount, false))
+            return false;
+    }
+
+    return true;
+}
+
+bool SimdLoopPlanner::convertEarlyReturnCondition(const IfStmt *exit)
+{
+    auto &plan = simdLoopBody;
+
+    // -----------------------------------------------------------------------
+    // Exactly one 'early-return if' is supported.
+    // It must have no otherwise branch and must contain only one return stmt.
+    // It must also appear after the calculations before the check.
+    // -----------------------------------------------------------------------
+    if (section != &plan.opsBeforeIfThenReturn || !exit->otherwiseBranch.empty() || exit->thenBranch.size() != 1)
+        return false;
+
+    const auto *result = dynamic_cast<const ReturnStmt *>(exit->thenBranch.front().get());
+    const auto *ifStmt = expressionAs<BinaryExpr>(exit->condition.get());
+
+    // ----------------------------------------------------------------------
+    // The early return must return the loop index.
+    // The if must compare two values using either greater-than or less-than.
+    // ----------------------------------------------------------------------
+    if (!result || !isSameVar(result->value.get(), countedLoop->indexVar) || !ifStmt ||
+        (ifStmt->op.type != TokenType::GREATER && ifStmt->op.type != TokenType::LESS))
+        return false;
+
+    const auto left =
+        convertExpressionToFloatingSimd(ifStmt->left.get(), simdVars, *section, plan.tempSlotCount, false);
+    const auto right =
+        convertExpressionToFloatingSimd(ifStmt->right.get(), simdVars, *section, plan.tempSlotCount, false);
+
+    // --------------------------------------------
+    // Both sides of the exit condition must be
+    // convertible to floating-point SIMD operands.
+    // --------------------------------------------
+    if (!left || !right)
+        return false;
+
+    plan.leftIfValue = *left;
+    plan.rightIfValue = *right;
+    plan.returnWhenLeftValueIsGreater = ifStmt->op.type == TokenType::GREATER;
+
+    // ------------------------------------------------------
+    // All subsequent calculations come after the exit check.
+    // ------------------------------------------------------
+    section = &plan.opsAfterIfThenReturn;
+
+    return true;
+}
+
+} // namespace
+
+void LoopParallelizer::run(std::vector<std::unique_ptr<Stmt>> &program) const
+{
+    for (const auto &statement : program)
+        if (const auto *klass = dynamic_cast<const CreateClassStmt *>(statement.get()))
+            for (const auto &member : klass->body)
+                if (const auto *method = dynamic_cast<const CreateMethodStmt *>(member.get()))
+                    SimdLoopPlanner(*klass, method->body).plan();
+}
