@@ -1,6 +1,5 @@
 #include "x86_assembler.hpp"
 
-#include <algorithm>
 #include <array>
 #include <optional>
 #include <bit>
@@ -77,7 +76,7 @@ bool X86Assembler::emitSimdLoopSum(const SimdLoopPlan &plan)
     //      256 bits = 4 × 64 bits
     // ----------------------------------------------------------------------
     /** @brief 	Number of double values held in one AVX2 vector (4). */
-    constexpr unsigned lanes = 4;
+    constexpr unsigned lanes = SimdLoopBodyPlan::avx2Lanes;
 
     /** @brief Memory needed to store four doubles (256 bits = 32 bytes). */
     constexpr unsigned bytesPerTemporarySlot = lanes * sizeof(double);
@@ -125,50 +124,16 @@ bool X86Assembler::emitSimdLoopSum(const SimdLoopPlan &plan)
     // The remaining registers (YMM4–YMM15) can hold temporary slots.
     // Assign registers to the slots with the most accesses to reduce memory loads
     // and stores during recurrence execution.
+    //
+    // Registers are assigned to slot on assignSimdRegisters()
     // ------------------------------------------------------------------------
-    constexpr std::array recurrenceRegisters{
-        YMM4, YMM5, YMM6, YMM7, YMM8, YMM9, YMM10, YMM11, YMM12, YMM13, YMM14, YMM15};
-
-    // ------------------------------------------------------------
-    // Count how many times each temporary slot is read or written.
-    // ------------------------------------------------------------
-    std::vector<unsigned int> slotAccessCounts(body.tempSlotCount);
-    const auto countOperandRead = [&](FloatingSimdOperand operand)
+    constexpr std::array ymmRegisters{
+        YMM0, YMM1, YMM2, YMM3, YMM4, YMM5, YMM6, YMM7, YMM8, YMM9, YMM10, YMM11, YMM12, YMM13, YMM14, YMM15};
+    const auto getRegisterForSlot = [&](unsigned slot) -> std::optional<SimdRegister>
     {
-        if (!operand.isConstant)
-            slotAccessCounts[operand.slot]++;
+        const auto reg = body.registersAssignedToSlots[slot];
+        return reg ? std::optional{ymmRegisters[*reg]} : std::nullopt;
     };
-    for (const auto *section : {&body.opsBeforeIfThenReturn, &body.opsAfterIfThenReturn})
-    {
-        for (const auto &instruction : *section)
-        {
-            slotAccessCounts[instruction.resultSlot]++;
-            countOperandRead(instruction.left);
-
-            if (instruction.operation != FloatingSimdOperation::Copy)
-                // It's an arithmethic operation
-                countOperandRead(instruction.right);
-        }
-    }
-    countOperandRead(body.leftIfValue);
-    countOperandRead(body.rightIfValue);
-
-    // ----------------------------------------------------------
-    // Associate each selected temporary slot with a YMM register.
-    // Slots with more accesses receive registers first.
-    // Slots without an assigned register continue to use memory.
-    // ----------------------------------------------------------
-    std::vector<std::optional<SimdRegister>> registerAssignedToSlot(body.tempSlotCount);
-    for (const auto reg : recurrenceRegisters)
-    {
-        const auto mostUsed = std::max_element(slotAccessCounts.begin(), slotAccessCounts.end());
-
-        if (mostUsed == slotAccessCounts.end() || *mostUsed == 0)
-            break;
-
-        registerAssignedToSlot[mostUsed - slotAccessCounts.begin()] = reg;
-        *mostUsed = 0; // Set to zero so it not retrieved in the next iteration.
-    }
 
     // ------------------------------------------------------------
     // Returns the memory address of a 256-bit SIMD temporary slot.
@@ -211,7 +176,7 @@ bool X86Assembler::emitSimdLoopSum(const SimdLoopPlan &plan)
             // If this slot already has a SIMD register assigned to it,
             // use that register instead of loading the values from memory.
             // ------------------------------------------------------------
-            if (const auto reg = registerAssignedToSlot[operand.slot])
+            if (const auto reg = getRegisterForSlot(operand.slot))
                 return *reg;
 
             // -------------------------------------------------------------
@@ -296,7 +261,7 @@ bool X86Assembler::emitSimdLoopSum(const SimdLoopPlan &plan)
         //  If a YMM register is assigned to the slot,
         // copy the values directly into that register.
         // ---------------------------------------------
-        if (const auto destination = registerAssignedToSlot[slot])
+        if (const auto destination = getRegisterForSlot(slot))
         {
             if (*destination != source)
                 vmovapd(*destination, source);
@@ -349,7 +314,7 @@ bool X86Assembler::emitSimdLoopSum(const SimdLoopPlan &plan)
             // --------------------------------------------------------
             // A hot result writes straight into its assigned register.
             // --------------------------------------------------------
-            const auto resultRegister = registerAssignedToSlot[instruction.resultSlot];
+            const auto resultRegister = getRegisterForSlot(instruction.resultSlot);
             const auto destination = resultRegister.value_or(leftOperand);
 
             if (instruction.operation == FloatingSimdOperation::Copy)

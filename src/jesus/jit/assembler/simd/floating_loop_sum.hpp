@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 #include "floating_simd.hpp"
@@ -71,6 +72,17 @@ struct SimdLoopBodyPlan
      * Temporary slots hold intermediate calculation results.
      */
     unsigned outerIndexSlot, innerIndexSlot, tempSlotCount;
+
+    static constexpr unsigned avx2Lanes = 4;
+    /**
+     * @brief Physical YMM registers assigned to temporary slots.
+     *
+     * Slots without an assigned register keep their values in stack memory.
+     *
+     * Assigning registers to frequently used slots avoids repeatedly loading
+     * values from and storing values to memory, improving execution speed.
+     */
+    std::vector<std::optional<unsigned>> registersAssignedToSlots;
 
     std::int32_t initialIndexValue;
     std::uint32_t iterationCount, maxIterations;

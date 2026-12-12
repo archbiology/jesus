@@ -485,6 +485,7 @@ private:
     bool convertMethodArguments();
     void storeOuterLoopInformation();
     void storeInitialAccumulatorValue();
+    void assignSimdRegisters();
     void attachSimdLoopPlan();
 
     bool planMethodSimdLoop();
@@ -638,6 +639,7 @@ bool SimdLoopPlanner::planSimdNestedLoop()
 
     storeOuterLoopInformation();
     storeInitialAccumulatorValue();
+    assignSimdRegisters();
     attachSimdLoopPlan();
 
     return true;
@@ -908,6 +910,82 @@ bool SimdLoopPlanner::convertMethodArguments()
     }
 
     return true;
+}
+
+void SimdLoopPlanner::assignSimdRegisters()
+{
+    auto &body = simdLoopBody;
+    if (!body.iterationCount || !innerCountedLoop->iterationsCount() || !body.maxIterations)
+        return;
+
+    // --------------------------------------------------------------
+    // YMM0 and YMM1 are reserved for loading operands.
+    // YMM2 holds the active-lane mask.
+    // YMM3 holds the iteration counts.
+    //
+    // The remaining registers (YMM4–YMM15) can hold temporary slots.
+    // Assign registers to the slots with the most accesses to
+    // reduce memory loads and stores during recurrence execution.
+    // --------------------------------------------------------------
+    constexpr unsigned firstAvailableRegister = 4;
+    constexpr unsigned lastAvailableRegister = 15;
+
+    // ------------------------------------------------------------
+    // Count how many times each temporary slot is read or written.
+    // ------------------------------------------------------------
+    std::vector<unsigned int> calculateSlotAccess(body.tempSlotCount);
+    const auto calculateSlotReads = [&](const FloatingSimdOperand &operand)
+    {
+        if (!operand.isConstant)
+            calculateSlotAccess[operand.slot]++;
+    };
+
+    for (const auto *section : {&body.opsBeforeIfThenReturn, &body.opsAfterIfThenReturn})
+    {
+        for (const auto &instruction : *section)
+        {
+            calculateSlotAccess[instruction.resultSlot]++;
+            calculateSlotReads(instruction.left);
+
+            if (instruction.operation != FloatingSimdOperation::Copy)
+                // It's an arithmethic operation
+                calculateSlotReads(instruction.right);
+        }
+    }
+    calculateSlotReads(body.leftIfValue);
+    calculateSlotReads(body.rightIfValue);
+
+    // ----------------------------------------------------------
+    // Assign an YMM register to slots with the most accesses.
+    // Slots without an assigned register continue to use memory.
+    // ----------------------------------------------------------
+    constexpr auto registerCount = lastAvailableRegister - firstAvailableRegister + 1;
+    std::vector<std::size_t> selectedSlots;
+    selectedSlots.reserve(registerCount);
+    while (selectedSlots.size() < registerCount)
+    {
+        const auto mostUsed = std::max_element(calculateSlotAccess.begin(), calculateSlotAccess.end());
+
+        if (mostUsed == calculateSlotAccess.end() || *mostUsed == 0)
+            break;
+
+        selectedSlots.push_back(static_cast<std::size_t>(mostUsed - calculateSlotAccess.begin()));
+        *mostUsed = 0; // Set to zero so it not retrieved in the next iteration.
+    }
+
+    // --------------------------------------------------------------------
+    // Assign registers in slot order so that lower-numbered slots receive
+    // lower-numbered YMM registers for better human inspection. Slots not
+    // selected for a register use stack memory.
+    // --------------------------------------------------------------------
+    std::ranges::sort(selectedSlots);
+
+    auto &registersAssignedToSlots = body.registersAssignedToSlots;
+    registersAssignedToSlots.resize(body.tempSlotCount);
+
+    auto reg = firstAvailableRegister;
+    for (const auto slot : selectedSlots)
+        registersAssignedToSlots[slot] = reg++;
 }
 
 void SimdLoopPlanner::attachSimdLoopPlan()
