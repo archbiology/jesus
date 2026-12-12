@@ -96,6 +96,8 @@ public:
         chunksMap = &targets;
     }
 
+    void setPrintIr(bool isItEnabled) { printIr = isItEnabled; }
+
     /**
      * @brief Releases data that is only needed while generating machine code.
      */
@@ -104,6 +106,9 @@ public:
     virtual ~Assembler() = default;
 
 protected:
+    /** @brief print the Intermediate Representation (IR)? */
+    bool printIr = false;
+
     /**
      * @brief Validates @p ir and computes the maximum native stack depth.
      *

@@ -1,5 +1,4 @@
 #include <cstddef>
-#include <cstdlib>
 #include <iostream>
 #include <memory>
 #include <utility>
@@ -63,12 +62,10 @@ const char *JitEngine::assemblerName() const
     return assembler ? assembler->name() : "none";
 }
 
-bool JitEngine::execute(const IR &ir)
+bool JitEngine::execute(const IR &ir, bool printIr)
 {
     if (!assembler)
         return false;
-
-    const bool shouldDump = std::getenv("JESUS_JIT_DUMP") != nullptr;
 
     std::vector<std::unique_ptr<ExecutableCode>> executableChunks;
     JitContext context;
@@ -87,20 +84,21 @@ bool JitEngine::execute(const IR &ir)
         // -------------------------
         if (!jitChunks.registerAllChunks())
         {
-            if (shouldDump)
+            if (printIr)
                 std::cerr << "[JIT] " << assembler->name()
                           << " cannot register all method chunks; falling back to VM\n";
 
             return false;
         }
 
+        assembler->setPrintIr(printIr);
         assembler->setChunksMap(jitChunks.map());
 
         // -----------------------------------------
         // Assemble each chunk to JIT executable code
         // -----------------------------------------
-        if (shouldDump)
-            jitChunks.dump(*assembler);
+        if (printIr)
+            jitChunks.dump(std::string("[JIT] ") + assembler->name());
 
         const auto &chunks = jitChunks.all();
         executableChunks.reserve(chunks.size());
@@ -111,7 +109,7 @@ bool JitEngine::execute(const IR &ir)
 
             if (!jitCode)
             {
-                if (shouldDump)
+                if (printIr)
                     std::cerr << "[JIT] " << assembler->name() << " cannot compile this chunk; falling back to VM\n";
 
                 return false;

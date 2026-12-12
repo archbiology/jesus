@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "compiler/ir.hpp"
@@ -51,7 +52,7 @@ public:
      */
     std::size_t countGlobalSlots() const;
 
-    void dump(const Assembler &assembler) const;
+    void dump(const std::string &irHeading) const;
 
 private:
     /**

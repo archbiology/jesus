@@ -20,7 +20,7 @@ bool X86Assembler::emitSimdLoopSum(const SimdLoopPlan &plan)
     if (std::getenv("JESUS_JIT_NO_SIMD") || !supportsAvx2())
         return false;
 
-    if (std::getenv("JESUS_JIT_DUMP"))
+    if (printIr)
         std::cerr << "[JIT] vectorized independent floating-point calls with four AVX2 lanes\n";
 
     constexpr auto stackPointer = RSP;

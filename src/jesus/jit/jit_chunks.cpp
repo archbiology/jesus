@@ -70,13 +70,13 @@ std::size_t JitChunks::countGlobalSlots() const
     return found ? static_cast<std::size_t>(maxIndex) + 1 : 0;
 }
 
-void JitChunks::dump(const Assembler &assembler) const
+void JitChunks::dump(const std::string &irHeading) const
 {
     for (std::size_t id = 0; id < chunks.size(); ++id)
     {
         const JitChunk &jitChunk = chunks[id];
         const auto &plan = jitChunk.chunk->simdLoopPlan;
-        std::cerr << "[JIT] " << assembler.name() << " chunk " << id;
+        std::cerr << irHeading << " chunk " << id;
         std::cerr << (id == 0 ? " (program)" : " (method)") << ":\n";
 
         for (std::size_t i = 0; i < jitChunk.chunk->instructions.size(); ++i)

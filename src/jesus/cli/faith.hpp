@@ -42,7 +42,7 @@ public:
      *
      * "Faith without works is dead.” (James 2:26)
      */
-    int execute(std::string filename);
+    int execute(std::string filename, bool printIr = false);
 
 private:
     bool useVm;
@@ -54,5 +54,5 @@ private:
      *
      * “By faith we understand…” (Hebrews 11:3)
      */
-    void interpret(Interpreter &jesus, const std::string &source, const std::string &moduleName); // executes raw text
+    void interpret(Interpreter &jesus, const std::string &source, const std::string &moduleName, bool printIr); // executes raw text
 };
