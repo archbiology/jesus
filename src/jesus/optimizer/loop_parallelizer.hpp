@@ -57,6 +57,10 @@ struct SimdLoopPlan
      */
     std::uint32_t iterationCount;
 
+    // Variable names, for inspection, when using '--print-ir' (mandelbrot-related)
+    std::string outerIndexName;
+    std::string innerIndexName;
+    std::string calledMethodName;
     jit::SimdLoopBodyPlan simdLoopBody;
 
     std::string describe() const;

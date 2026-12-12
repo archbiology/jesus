@@ -1,6 +1,11 @@
 #include "loop_parallelizer.hpp"
 
 #include <algorithm>
+#include <bit>
+#include <iomanip>
+#include <limits>
+#include <locale>
+#include <sstream>
 #include <optional>
 #include <utility>
 #include <unordered_map>
@@ -22,10 +27,261 @@
 
 std::string SimdLoopPlan::describe() const
 {
-    return "SIMD sum of double-precision calculations, integer result, outerLoop iterations=" +
-           std::to_string(simdLoopBody.iterationCount) + ", inner iterations=" + std::to_string(iterationCount) +
-           ", iteration limit=" + std::to_string(simdLoopBody.maxIterations) +
-           " (scalar instructions: " + std::to_string(loopStartOffset) + ".." + std::to_string(resumeOffset - 1) + ")";
+    std::ostringstream out;
+    constexpr unsigned avx2Lanes = jit::SimdLoopBodyPlan::avx2Lanes;
+
+    // ------------------------------------------------------------------------------
+    // Use a consistent number format regardless of the computer's regional settings.
+    // For example, write 1234.56 instead of 1234,56 in locales that use commas.
+    // ------------------------------------------------------------------------------
+    out.imbue(std::locale::classic());
+
+    out << "SIMD sum of double-precision calculations, integer result, outerLoop iterations="
+        << simdLoopBody.iterationCount << ", inner iterations=" << iterationCount
+        << ", AVX2 lanes per batch=" << avx2Lanes
+        << ", recurrence iteration limit per lane=" << simdLoopBody.maxIterations
+        << ", max counted steps across a full batch=" << std::uint64_t{simdLoopBody.maxIterations} * avx2Lanes
+        << " (scalar instructions: " << loopStartOffset << ".." << resumeOffset - 1 << ")\n";
+
+    // --------------------------------------------------------------------------
+    // max_digits10 means the maximum number of significant decimal digits needed
+    // to preserve a floating-point value when written and read back.
+    // For a typical 64-bit double, this value is 17, not 10.
+    // max_digits10 doesn't means 10. It would mean '17' in this case.
+    // Thank C++ guys for this confusion.
+    // --------------------------------------------------------------------------
+    out << std::setprecision(std::numeric_limits<double>::max_digits10);
+
+    const auto &body = simdLoopBody;
+    const auto printSlot = [&](unsigned slot) { out << "slot[" << slot << ']'; };
+    const auto printOperand = [&](const jit::FloatingSimdOperand &operand)
+    {
+        if (operand.isConstant)
+            out << operand.constant;
+        else
+            printSlot(operand.slot);
+
+        out << (operand.isDouble ? " (double)" : " (int)");
+    };
+
+    enum class Precedence
+    {
+        Additive,       // Lowest: + and -
+        Multiplicative, // Higher: * and /
+        Value           // Highest: variables, constants, temporary slots
+    };
+
+    struct ExpressionText
+    {
+        /**
+         * @brief the readable expression, such as `price * 2`.
+         */
+        std::string text;
+        Precedence precedence = Precedence::Value;
+    };
+    /**
+     * @brief Stores the readable expression previously calculated for each temporary slot.
+     */
+    std::unordered_map<unsigned, ExpressionText> tempExprs;
+
+    const auto toReadableExpression = [&](const jit::FloatingSimdOperand &operand) -> ExpressionText
+    {
+        if (!operand.sourceVarname.empty())
+            return {operand.sourceVarname};
+
+        if (operand.isConstant)
+        {
+            std::ostringstream number;
+            number.imbue(out.getloc()); // format number output
+            number << std::setprecision(out.precision()) << operand.constant;
+            return {number.str()};
+        }
+
+        if (const auto found = tempExprs.find(operand.slot); found != tempExprs.end())
+            return found->second;
+
+        return {"slot[" + std::to_string(operand.slot) + ']'};
+    };
+
+    /**
+     * @brief Print example: slot[12] = MULTIPLY_F64 2 (double), slot[8] (double)  # 2 * x
+     */
+    const auto printInstructions =
+        [&](const char *indent, const char *blockName, const std::vector<jit::FloatingSimdInstruction> &instructions)
+    {
+        using enum jit::FloatingSimdOperation;
+
+        tempExprs.clear();
+        out << indent << blockName << ":\n";
+        if (instructions.empty())
+            out << indent << "  (none)\n";
+
+        for (const auto &instruction : instructions)
+        {
+            // -----------------
+            // Print: slot[12] =
+            // -----------------
+            out << indent << "  ";
+            printSlot(instruction.resultSlot);
+            out << " = ";
+
+            // -------------------
+            // Print: MULTIPLY_F64
+            // -------------------
+            const char *operatorSymbol = nullptr;
+            auto precedence = Precedence::Additive;
+            switch (instruction.operation)
+            {
+            case Copy:
+                out << "COPY_F64 ";
+                break;
+
+            case Add:
+                out << "ADD_F64 ";
+                operatorSymbol = " + ";
+                break;
+
+            case Subtract:
+                out << "SUBTRACT_F64 ";
+                operatorSymbol = " - ";
+                break;
+
+            case Multiply:
+                out << "MULTIPLY_F64 ";
+                operatorSymbol = " * ";
+                precedence = Precedence::Multiplicative;
+                break;
+
+            case Divide:
+                out << "DIVIDE_F64 ";
+                operatorSymbol = " / ";
+                precedence = Precedence::Multiplicative;
+                break;
+            }
+
+            // -----------------------------------
+            // Print: 2 (double), slot[8] (double)
+            // -----------------------------------
+            printOperand(instruction.left);
+            if (operatorSymbol)
+            {
+                out << ", ";
+                printOperand(instruction.right);
+            }
+
+            // -------------------------------------
+            // Convert the expression to text: 2 * x
+            // -------------------------------------
+            auto expression = toReadableExpression(instruction.left);
+            if (operatorSymbol)
+            {
+                auto right = toReadableExpression(instruction.right);
+
+                if (expression.precedence < precedence)
+                    expression.text = '(' + expression.text + ')';
+
+                if (right.precedence <= precedence)
+                    right.text = '(' + right.text + ')';
+
+                expression.text += operatorSymbol + right.text;
+                expression.precedence = precedence;
+            }
+
+            // ----------------------------------------
+            // Print the expression as comment: # 2 * x
+            // ----------------------------------------
+            if (!instruction.destinationVarname.empty())
+            {
+                out << "  # " << instruction.destinationVarname << " = " << expression.text;
+                tempExprs.clear();
+            }
+            else
+            {
+                if (operatorSymbol)
+                    out << "  # " << expression.text;
+
+                tempExprs.insert_or_assign(instruction.resultSlot, std::move(expression));
+            }
+            out << '\n';
+        }
+    };
+
+    // ---------------------------------------------------------
+    // Print: Outer index: slot[0], start 0, count 1200  # y = 0
+    // ---------------------------------------------------------
+    out << "    Outer index: ";
+    printSlot(body.outerIndexSlot);
+    out << ", start " << body.initialIndexValue << ", count " << body.iterationCount;
+    if (!outerIndexName.empty())
+        out << "  # " << outerIndexName << " = " << body.initialIndexValue;
+
+    // ---------------------------------------------------------
+    // Print: Inner index: slot[1], start 0, count 1200  # x = 0
+    // ---------------------------------------------------------
+    out << "\n    Inner index: ";
+    printSlot(body.innerIndexSlot);
+    out << ", start " << firstLaneIndex << ", count " << iterationCount;
+    if (!innerIndexName.empty())
+        out << "  # " << innerIndexName << " = " << firstLaneIndex;
+
+    const auto initialAccumulatorValue = std::bit_cast<std::int32_t>(body.initialAccumulatorValue);
+    out << '\n'
+        << "    SIMD plan slots: " << body.tempSlotCount << "  # Each slot holds four values.\n"
+        << "    Accumulator: " << resultVariableName << " (local[" << resultVariableSlot << "]), initial "
+        << initialAccumulatorValue << "  # " << resultVariableName << " = " << initialAccumulatorValue << '\n';
+
+    // -----------------------------------------------------
+    // Print which YMM registers are assigned to which slots
+    // -----------------------------------------------------
+    if (!body.registersAssignedToSlots.empty())
+    {
+        out << "    Planned AVX2 slot storage:\n";
+        for (std::size_t slot = 0; slot < body.registersAssignedToSlots.size(); ++slot)
+        {
+            out << "      slot[" << slot << "] -> ";
+            if (const auto reg = body.registersAssignedToSlots[slot])
+                out << "ymm" << *reg;
+            else
+                out << "[rsp + " << slot * avx2Lanes * sizeof(double) << ']';
+            out << '\n';
+        }
+    }
+
+    // --------------------------------------------
+    // Print the "IR" (Intermediate Representation)
+    // --------------------------------------------
+    printInstructions("    ", "innerLoop", body.innerLoop);
+
+    // --------------------------------------------------------------
+    // Print: Mandelbrot.mandelbrot: at most 1000 iterations per lane
+    // --------------------------------------------------------------
+    out << "    " << calledMethodName << ": at most " << body.maxIterations << " iterations per lane\n";
+    printInstructions("        ", "opsBeforeInnerLoop (initialize method state)", body.opsBeforeInnerLoop);
+    printInstructions("        ", "opsBeforeIfThenReturn (before the early-return check)", body.opsBeforeIfThenReturn);
+
+    out << "        leftIfValue = ";
+    printOperand(body.leftIfValue);
+    out << "\n        rightIfValue = ";
+    printOperand(body.rightIfValue);
+
+    // -------------------------------------------------------------------
+    // Print: returnWhenLeftValueIsGreater = true  # return if x2 + y2 > 4
+    // -------------------------------------------------------------------
+    out << "\n        returnWhenLeftValueIsGreater = " << (body.returnWhenLeftValueIsGreater ? "true" : "false")
+        << "  # return if ";
+    out << toReadableExpression(body.leftIfValue).text;
+    out << (body.returnWhenLeftValueIsGreater ? " > " : " < ");
+    out << toReadableExpression(body.rightIfValue).text;
+    out << '\n';
+
+    // --------------------------
+    // Print opsAfterIfThenReturn
+    // --------------------------
+    printInstructions("        ", "opsAfterIfThenReturn (after the early-return check)", body.opsAfterIfThenReturn);
+
+    out << "    Resume at scalar instruction " << resumeOffset << '\n';
+
+    return out.str();
 }
 
 namespace
@@ -304,7 +560,14 @@ std::optional<FloatingSimdOperand> convertExpressionToFloatingSimd(
     if (const auto *variable = expressionAs<VariableExpr>(expr))
     {
         const auto value = simdVars.find(variable->name);
-        return value == simdVars.end() ? std::nullopt : std::optional{value->second};
+        if (value == simdVars.end())
+            return std::nullopt;
+
+        // Save the name to print on --print-ir
+        auto operand = value->second;
+        operand.sourceVarname = variable->name;
+
+        return operand;
     }
 
     // -------------------------------------------------------------------------------
@@ -429,6 +692,10 @@ bool convertAssignmentToSimd(
         else
             simdVars.emplace(assignment.name, *value);
 
+        // Save the name to print on --print-ir
+        if (simdLoop.size() > firstOperation)
+            simdLoop.back().destinationVarname = assignment.name;
+
         return true;
     }
 
@@ -450,6 +717,8 @@ bool convertAssignmentToSimd(
     // ------------------------------------------------------------------
     else
         simdLoop.push_back(FloatingSimdInstruction::Copy(destination, *value));
+
+    simdLoop.back().destinationVarname = assignment.name;
 
     return true;
 }
@@ -999,6 +1268,9 @@ void SimdLoopPlanner::attachSimdLoopPlan()
         .resultVariableName = total->name,
         .firstLaneIndex = innerCountedLoop->indexInitialValue,
         .iterationCount = innerCountedLoop->iterationsCount(),
+        .outerIndexName = outerCountedLoop->indexVar,
+        .innerIndexName = innerCountedLoop->indexVar,
+        .calledMethodName = klass.name + "." + method->name,
         .simdLoopBody = std::move(plan)});
 }
 
@@ -1161,6 +1433,7 @@ bool SimdLoopPlanner::allocatePersistentVarSlots()
         persistentVarSlots.emplace(initializer->name, slot);
         simdVars.emplace(initializer->name, FloatingSimdOperand{.slot = slot, .isDouble = true});
         plan.opsBeforeInnerLoop.push_back(FloatingSimdInstruction::Copy(slot, toSimdNumber(value)));
+        plan.opsBeforeInnerLoop.back().destinationVarname = initializer->name;
     }
 
     return true;

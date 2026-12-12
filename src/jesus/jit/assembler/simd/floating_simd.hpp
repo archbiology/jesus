@@ -1,5 +1,7 @@
 #pragma once
 
+#include <string>
+
 namespace jit
 {
 
@@ -13,6 +15,13 @@ struct FloatingSimdOperand
     double constant = 0;
     bool isConstant = false;
     bool isDouble = false;
+
+    /**
+     * @brief Source name for this use of the operand
+     *
+     * For diagnostics, when --print-ir
+     */
+    std::string sourceVarname;
 };
 
 enum class FloatingSimdOperation
@@ -36,6 +45,13 @@ struct FloatingSimdInstruction
     FloatingSimdOperation operation;
 
     unsigned int resultSlot;
+
+    /**
+     * @brief Variable written by this instruction, when it has one
+     *
+     * For diagnostics, when --print-ir
+     */
+    std::string destinationVarname;
 
     /**
      * @brief Copies a value into a SIMD storage slot.

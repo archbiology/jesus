@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
+#include <utility>
 
 #include "ast/stmt/create_method_stmt.hpp"
 #include "interpreter/runtime/method.hpp"
@@ -22,7 +23,7 @@ bool JitChunks::registerAllChunks()
     // Register the `main` program chunk
     // ---------------------------------
     constexpr std::uint32_t mainParamsCount = 0;
-    if (!registerChunk(program, mainParamsCount))
+    if (!registerChunk("program", program, mainParamsCount))
         return false;
 
     // --------------------------
@@ -76,39 +77,34 @@ void JitChunks::dump(const std::string &irHeading) const
     {
         const JitChunk &jitChunk = chunks[id];
         const auto &plan = jitChunk.chunk->simdLoopPlan;
-        std::cerr << irHeading << " chunk " << id;
-        std::cerr << (id == 0 ? " (program)" : " (method)") << ":\n";
+        std::cerr << irHeading << " chunk " << id << " (" << jitChunk.displayName << "):\n";
 
+        if (plan)
+            std::cerr << "  SIMD plan IR (before x86 lowering):\n    " << plan->describe();
+
+        std::cerr << "  Scalar bytecode:\n";
         for (std::size_t i = 0; i < jitChunk.chunk->instructions.size(); ++i)
         {
-            if (plan && plan->loopStartOffset == i)
-            {
-                // ---------------------------------------------------
-                // Show SIMD plan in the first instruction of the loop
-                // ---------------------------------------------------
-                std::cerr << "  " << i << ": planned " << plan->describe() << "\n";
-            }
-
             const Instruction &instruction = jitChunk.chunk->instructions[i];
             std::cerr << "  " << i << ": " << opcodeToString(instruction.opcode) << " " << instruction.operand << "\n";
         }
     }
 }
 
-bool JitChunks::registerChunk(const IR &chunk, std::uint32_t paramsCount)
+bool JitChunks::registerChunk(std::string displayName, const IR &chunk, std::uint32_t paramsCount)
 {
     if (chunksMap.contains(&chunk))
         return false;
 
     const ChunkId chunkId = static_cast<ChunkId>(chunks.size());
-    chunks.push_back(JitChunk{&chunk, paramsCount, chunk.localCount});
+    chunks.push_back(JitChunk{&chunk, paramsCount, chunk.localCount, std::move(displayName)});
 
     chunksMap.emplace(&chunk, chunkId);
 
     return true;
 }
 
-bool JitChunks::registerMethod(const std::shared_ptr<IMethod> &method)
+bool JitChunks::registerMethod(const std::string &className, const std::shared_ptr<IMethod> &method)
 {
     const auto userMethod = std::dynamic_pointer_cast<Method>(method);
     const bool isBuiltInMethod = !userMethod;
@@ -120,7 +116,7 @@ bool JitChunks::registerMethod(const std::shared_ptr<IMethod> &method)
         return true;
 
     const std::uint32_t paramsCount = userMethod->params ? userMethod->params->paramsCount : 0;
-    return registerChunk(*userMethod->definition->compiledBody, paramsCount);
+    return registerChunk(className + "." + userMethod->name, *userMethod->definition->compiledBody, paramsCount);
 }
 
 bool JitChunks::registerMethodDefinitions()
@@ -137,7 +133,7 @@ bool JitChunks::registerMethodDefinitions()
 
         for (const auto &method : klass->methods)
         {
-            if (!registerMethod(method.second))
+            if (!registerMethod(klass->name, method.second))
                 return false;
         }
     }
