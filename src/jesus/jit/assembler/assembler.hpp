@@ -96,7 +96,10 @@ public:
         chunksMap = &targets;
     }
 
-    void setPrintIr(bool isItEnabled) { printIr = isItEnabled; }
+    void setPrintIr(bool isItEnabled)
+    {
+        printIr = isItEnabled;
+    }
 
     /**
      * @brief Releases data that is only needed while generating machine code.
@@ -156,6 +159,16 @@ protected:
     {
         return false;
     }
+
+    virtual bool canEmitIntegerSum(const IntegerSumPlan &) const
+    {
+        return false;
+    }
+    virtual bool emitIntegerSum(const IntegerSumPlan &)
+    {
+        return false;
+    }
+    bool emitPushAndStoreGlobal(std::uint32_t globalSlot, const Slot &value);
 
     /**
      * @brief Stores a value already placed in the first operand stack slot.

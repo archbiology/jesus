@@ -36,6 +36,8 @@ private:
 
 protected:
     bool emitSimdLoopSum(const SimdLoopPlan &plan) override;
+    bool canEmitIntegerSum(const IntegerSumPlan &plan) const override;
+    bool emitIntegerSum(const IntegerSumPlan &plan) override;
 
     // ---------
     // Move data
@@ -188,6 +190,10 @@ private:
     // Integer arithmetic on packed values (8 32-bit ints at once)
     // -----------------------------------------------------------
     void vpaddd(SimdRegister destination, SimdRegister left, JumpLabel right);
+    void vpaddd(SimdRegister destination, SimdRegister left, SimdRegister right);
+    void vpsubd(SimdRegister destination, SimdRegister left, SimdRegister right);
+    void vpmulld(SimdRegister destination, SimdRegister left, SimdRegister right);
+    void vpand(SimdRegister destination, SimdRegister left, SimdRegister right);
     void vpsubq(SimdRegister destination, SimdRegister left, SimdRegister right);
     void vpaddq(SimdRegister destination, SimdRegister left, SimdRegister right);
 
@@ -253,6 +259,15 @@ static asmjit::x86::Vec toAsmJit(SimdRegister reg)
         return xmm0;
     case SimdRegister::XMM1:
         return xmm1;
+
+    case SimdRegister::XMM12:
+        return xmm12;
+    case SimdRegister::XMM13:
+        return xmm13;
+    case SimdRegister::XMM14:
+        return xmm14;
+    case SimdRegister::XMM15:
+        return xmm15;
 
     case SimdRegister::XMM3:
         return xmm3;

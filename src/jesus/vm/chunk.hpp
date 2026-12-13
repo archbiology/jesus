@@ -5,6 +5,7 @@
 #include "spirit/value.hpp"
 
 struct SimdLoopPlan;
+struct IntegerSumPlan;
 
 /**
  * @brief Compiled bytecode program.
@@ -42,6 +43,7 @@ public:
     std::vector<Instruction> instructions;
     std::vector<Value> literals;
     std::shared_ptr<const SimdLoopPlan> simdLoopPlan;
+    std::shared_ptr<const IntegerSumPlan> integerSumPlan;
 
     /**
      * @brief Number of local slots used by this chunk when it is a method body.

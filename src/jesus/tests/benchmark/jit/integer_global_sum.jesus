@@ -1,0 +1,13 @@
+create total: number = 99
+create i: number = 0
+create scale: number = 2.5
+total = 7
+i = 3
+scale = 3.5
+repeat while i < 20:
+    total = total + (i + 5)
+    i = i + 1
+amen
+say total
+say i
+say scale

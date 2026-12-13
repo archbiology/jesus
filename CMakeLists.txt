@@ -239,6 +239,7 @@ set(JESUS_CPP_FILES
     src/jesus/optimizer/loop_unroller.cpp
     src/jesus/optimizer/deterministic_loop_optimizer.cpp
     src/jesus/optimizer/loop_parallelizer.cpp
+    src/jesus/optimizer/loop_parallelizer/integer_sum_plan.cpp
 
     # -----------
     # Interpreter
@@ -294,6 +295,7 @@ set(JESUS_CPP_FILES
     src/jesus/jit/assembler/x86_64/x86_assembler_comparisons.cpp
     src/jesus/jit/assembler/x86_64/x86_assembler_controls.cpp
     src/jesus/jit/assembler/x86_64/x86_simd_floating_loop_sum.cpp
+    src/jesus/jit/assembler/x86_64/x86_simd_integer_loop_sum.cpp
 )
 
 # --------------------------

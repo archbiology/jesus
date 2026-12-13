@@ -444,6 +444,30 @@ void X86Assembler::vbroadcastsd(SimdRegister destination, JumpLabel labelOfEmbed
     assembler->vbroadcastsd(toAsmJit(destination), asmjit::x86::qword_ptr(asmjit::Label(labelOfEmbeddedData)));
 }
 
+/** @brief Adds corresponding 32-bit lanes and stores the lower 32 bits of the result. */
+void X86Assembler::vpaddd(SimdRegister destination, SimdRegister left, SimdRegister right)
+{
+    assembler->vpaddd(toAsmJit(destination), toAsmJit(left), toAsmJit(right));
+}
+
+/** @brief Subtracts corresponding 32-bit lanes and stores the lower 32 bits of the result. */
+void X86Assembler::vpsubd(SimdRegister destination, SimdRegister left, SimdRegister right)
+{
+    assembler->vpsubd(toAsmJit(destination), toAsmJit(left), toAsmJit(right));
+}
+
+/** @brief Multiplies corresponding 32-bit lanes and stores the lower 32 bits of the result. */
+void X86Assembler::vpmulld(SimdRegister destination, SimdRegister left, SimdRegister right)
+{
+    assembler->vpmulld(toAsmJit(destination), toAsmJit(left), toAsmJit(right));
+}
+
+/** @brief ANDs packed integer lanes bit by bit. */
+void X86Assembler::vpand(SimdRegister destination, SimdRegister left, SimdRegister right)
+{
+    assembler->vpand(toAsmJit(destination), toAsmJit(left), toAsmJit(right));
+}
+
 /**
  * @brief Adds four pairs of 32-bit integers.
  *

@@ -1,0 +1,15 @@
+let there be IntegerReduction:
+    purpose run() -> number:
+        create total: number = 11
+        create i: number = 3
+        repeat while i < 100000014:
+            create squared: number = i * i
+            total = total + squared * 3
+            i = i + 1
+        amen
+        return total
+    amen
+amen
+
+create benchmark = IntegerReduction()
+say benchmark run
