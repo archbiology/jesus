@@ -83,8 +83,8 @@ int main(int argc, char **argv)
             return 1;
         }
 
-        Faith michael(cli.useVm, cli.keepAst, cli.useJit);
-        return michael.execute(cli.filename);
+        Faith michael(cli.useVm, cli.keepAst, cli.useJit || (cli.printIr && !cli.useVm));
+        return michael.execute(cli.filename, cli.printIr);
     }
 
     // ---------------

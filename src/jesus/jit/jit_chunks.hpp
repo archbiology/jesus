@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "compiler/ir.hpp"
@@ -18,6 +19,7 @@ struct JitChunk
     const IR *chunk;
     std::uint32_t paramsCount;
     std::uint32_t localCount;
+    std::string displayName;
 };
 
 /**
@@ -51,7 +53,7 @@ public:
      */
     std::size_t countGlobalSlots() const;
 
-    void dump(const Assembler &assembler) const;
+    void dump(const std::string &irHeading) const;
 
 private:
     /**
@@ -62,14 +64,14 @@ private:
      *
      * Returns false if the same IR has already been registered.
      */
-    bool registerChunk(const IR &chunk, std::uint32_t paramsCount);
+    bool registerChunk(std::string displayName, const IR &chunk, std::uint32_t paramsCount);
 
     /**
      * @brief Registers a compiled user-defined method.
      *
      * Built-in methods and methods without a compiled body are ignored.
      */
-    bool registerMethod(const std::shared_ptr<IMethod> &method);
+    bool registerMethod(const std::string &className, const std::shared_ptr<IMethod> &method);
 
     /**
      * @brief Registers all compiled methods declared by classes in the program.

@@ -6,9 +6,10 @@
 #include "vm/compiler.hpp"
 #include "vm/vm.hpp"
 #include "jit/jit_engine.hpp"
+#include "jit/jit_chunks.hpp"
 #include <cstdlib>
 
-void Faith::interpret(Interpreter &jesus, const std::string &source, const std::string &moduleName)
+void Faith::interpret(Interpreter &jesus, const std::string &source, const std::string &moduleName, bool printIr)
 {
     Lexer lexer;
     auto tokens = lexer.tokenize(source);
@@ -49,8 +50,15 @@ void Faith::interpret(Interpreter &jesus, const std::string &source, const std::
 
             // The assembler may not implement this chunk yet (unsupported
             // opcode); in that case the VM runs the very same IR.
-            if (assembler.execute(chunk))
+            if (assembler.execute(chunk, printIr))
                 return;
+        }
+
+        else if (printIr)
+        {
+            jit::JitChunks chunks(chunk);
+            if (chunks.registerAllChunks())
+                chunks.dump("[VM]");
         }
 
         VM vm;
@@ -82,7 +90,7 @@ void Faith::interpret(Interpreter &jesus, const std::string &source, const std::
     }
 }
 
-int Faith::execute(std::string filename)
+int Faith::execute(std::string filename, bool printIr)
 {
     try
     {
@@ -92,7 +100,7 @@ int Faith::execute(std::string filename)
         auto newModule = Interpreter::createModule(moduleName, filename);
         Interpreter jesus(newModule, useVm, keepAst);
 
-        interpret(jesus, source, moduleName);
+        interpret(jesus, source, moduleName, printIr);
         return 0;
     }
     catch (const std::exception &e)

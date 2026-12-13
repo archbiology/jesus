@@ -55,7 +55,7 @@ knows `Assembler` and `IR`.
 
 ## Current x86-64 support
 
-Use `JESUS_JIT_DUMP=1` to print the IR the assembler receives and whether it
+Use `--print-ir` to print the IR the assembler receives and whether it
 compiled it. `JESUS_JIT_NO_OPT=1` skips the AST optimizer before compilation,
 which is useful to inspect the raw bytecode; the test runner sets it for
 `tests/jit/` so those tests exercise real arithmetic instructions instead of

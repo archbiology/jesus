@@ -33,7 +33,7 @@ public:
      * @return true when the chunk ran as native code; false when the caller
      *         must run it on the VM instead.
      */
-    bool execute(const IR &ir);
+    bool execute(const IR &ir, bool printIr = false);
 
     const char *assemblerName() const;
 

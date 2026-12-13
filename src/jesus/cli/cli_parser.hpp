@@ -21,6 +21,7 @@ struct ParsedCLI
 
     bool useVm = false;
     bool useJit = false;
+    bool printIr = false; // IR = intermediate representation
 
     std::string filename;          // ex: "serve" or serve.jesus
     std::vector<std::string> args; // everything after the command
