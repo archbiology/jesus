@@ -34,6 +34,7 @@ public:
      * Example: `total = total + i * i`
      */
     std::shared_ptr<const struct CountedLoop> countedLoop;
+    std::shared_ptr<const struct IntegerSumPlan> integerSumPlan;
 
     /**
      * @brief Describes a loop that accumulates results from independent method calls.

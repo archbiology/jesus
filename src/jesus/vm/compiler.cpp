@@ -1,5 +1,6 @@
 #include "compiler.hpp"
 #include "optimizer/loop_parallelizer.hpp"
+#include "optimizer/loop_parallelizer/integer_sum_plan.hpp"
 #include "ast/stmt/create_method_stmt.hpp"
 #include "ast/expr/get_attr_expr.hpp"
 #include "ast/expr/grouping_expr.hpp"
@@ -11,6 +12,7 @@ Chunk Compiler::compile(const std::vector<std::unique_ptr<Stmt>> &statements)
     chunk.instructions.clear();
     chunk.literals.clear();
     chunk.simdLoopPlan.reset();
+    chunk.integerSumPlan.reset();
 
     localSlots.clear();
     localCount = 0;
@@ -1040,6 +1042,34 @@ void Compiler::compileRepeatWhileStmt(const RepeatWhileStmt &stmt)
 
     patchJump(jumpOut);
     patchLoopJumps(loop);
+
+    // ---------------------------------------------
+    // Save the SIMD plan for integer sums in loops
+    // ---------------------------------------------
+    if (stmt.integerSumPlan)
+    {
+        auto plan = std::make_shared<IntegerSumPlan>(*stmt.integerSumPlan);
+        auto &loopDetails = plan->loopDetails;
+        const auto &variableSlots = compilingMethodBody ? localSlots : globals;
+        const auto indexSlot = variableSlots.find(loopDetails.indexName);
+        const auto accumulatorSlot = variableSlots.find(loopDetails.accumulatorName);
+        const auto chunkScope = compilingMethodBody ? CountedSumScope::MethodLocals : CountedSumScope::ProgramGlobals;
+
+        // ---------------------------------------------------------------------
+        // Keep only plans whose index and accumulator resolve in this chunk.
+        // The original scalar instructions already work without this SIMD plan.
+        // ---------------------------------------------------------------------
+        const bool indexSlotFound = indexSlot != variableSlots.end();
+        const bool accumulatorSlotFound = accumulatorSlot != variableSlots.end();
+        if (loopDetails.scope == chunkScope && indexSlotFound && accumulatorSlotFound)
+        {
+            loopDetails.indexSlot = indexSlot->second;
+            loopDetails.accumulatorSlot = accumulatorSlot->second;
+            loopDetails.loopStartOffset = loopStart;
+            loopDetails.resumeOffset = currentOffset();
+            currentChunk->integerSumPlan = std::move(plan);
+        }
+    }
 
     if (stmt.simdLoopPlan && compilingMethodBody)
     {

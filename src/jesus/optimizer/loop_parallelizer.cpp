@@ -1,4 +1,5 @@
 #include "loop_parallelizer.hpp"
+#include "loop_parallelizer/integer_sum_plan.hpp"
 
 #include <functional>
 #include <algorithm>
@@ -416,16 +417,12 @@ struct CountedLoop
      */
     int indexInitialValue, stopValue;
 
-    enum class Scope
-    {
-        MethodLocals,
-        ProgramGlobals
-    };
+    using Scope = CountedSumScope;
 
     struct Accumulation
     {
         Scope scope;
-        std::string accumulator;
+        std::string accumulatorName;
         const Expr *rightExpr; // In total = total + i * i, this points to i * i in the loop body.
     };
 
@@ -583,7 +580,7 @@ std::optional<Assignment> getLoopAccumulation(const Stmt &statement, const Const
  * RepeatWhileStmt through `loop->countedLoop`. Otherwise, the loop
  * remains unchanged.
  *
- * This function only recognizes counted sums; it does not generate SIMD
+ * This function recognizes counted sums and plans integer sums. It does not generate SIMD
  * instructions. SimdLoopPlanner::plan() handles nested loops that
  * accumulate results from method calls and can be executed using SIMD.
  */
@@ -805,6 +802,15 @@ void extractCountedSum(const MethodBody &body, CountedLoop::Scope scope)
         return;
 
     countedLoop->accumulation = CountedLoop::Accumulation{scope, total->name, total->value};
+    SumLoopDetails loopDetails{
+        .scope = scope,
+        .indexName = countedLoop->indexVar,
+        .accumulatorName = total->name,
+        .initialIndex = countedLoop->indexInitialValue,
+        .iterationCount = countedLoop->iterationsCount(),
+    };
+    loop->integerSumPlan = makeIntegerSumPlan(
+        std::move(loopDetails), initialVars, std::span(loop->body).first(tempVarDeclarationsInLoop), *total->value);
     loop->countedLoop = std::make_shared<CountedLoop>(std::move(*countedLoop));
 }
 

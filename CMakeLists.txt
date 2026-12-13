@@ -239,6 +239,7 @@ set(JESUS_CPP_FILES
     src/jesus/optimizer/loop_unroller.cpp
     src/jesus/optimizer/deterministic_loop_optimizer.cpp
     src/jesus/optimizer/loop_parallelizer.cpp
+    src/jesus/optimizer/loop_parallelizer/integer_sum_plan.cpp
 
     # -----------
     # Interpreter
