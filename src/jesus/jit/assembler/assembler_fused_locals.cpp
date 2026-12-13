@@ -40,6 +40,7 @@ FusedLocalOperands decodeFusedLocalOperands(const Instruction &instruction)
     case OpCode::DIVIDE_LOCAL_RIGHT: // say x * 3.0 / width, with x * 3.0 on the stack
         return {.first = lowerHalf};
 
+    case OpCode::ADD_LOCAL_LOCAL_STORE: // total = total + i
     case OpCode::MULTIPLY_LOCAL_LOCAL_STORE: // create x2: number = x * x
         return {.first = firstByte, .second = secondByte, .destination = upperHalf};
 
@@ -68,6 +69,14 @@ JitValueType getArithmeticResultType(JitValueType left, JitValueType right)
         return JitValueType::StackIndex;
 
     return left == JitValueType::Double || right == JitValueType::Double ? JitValueType::Double : JitValueType::Int;
+}
+
+Value addLocalValues(const Value &left, const Value &right)
+{
+    if (left.IS_INT && right.IS_INT)
+        return Value(std::bit_cast<int>(std::uint32_t(left.intValue) + std::uint32_t(right.intValue)));
+
+    return left + right;
 }
 
 Value multiply(const Value &left, const Value &right)
@@ -180,6 +189,10 @@ int executeFusedLocalOperation(
                 *context, stackSlot, JitValueType::Double, readFromStack(*context, stackSlot, stackValueType) / first);
             break;
 
+        case OpCode::ADD_LOCAL_LOCAL_STORE:
+            local(operands.destination) = addLocalValues(first, local(operands.second));
+            break;
+
         case OpCode::MULTIPLY_LOCAL_LOCAL_STORE:
             local(operands.destination) = multiply(first, local(operands.second));
             break;
@@ -197,11 +210,7 @@ int executeFusedLocalOperation(
 
         case OpCode::JUMP_IF_NOT_ADD_LOCAL_LOCAL_GREATER_LITERAL:
         {
-            const Value &second = local(operands.second);
-            const Value sum =
-                first.IS_INT && second.IS_INT
-                    ? Value(std::bit_cast<int>(std::uint32_t(first.intValue) + std::uint32_t(second.intValue)))
-                    : first + second;
+            const Value sum = addLocalValues(first, local(operands.second));
             const bool greater = sum.IS_NUMBER && literal->IS_NUMBER ? sum.doubleValue > literal->doubleValue : sum > *literal;
 
             // ---------------------------------------------------------------------

@@ -1,0 +1,19 @@
+let there be Sum:
+    purpose run():
+        create total = 2147483647
+        create i = 1
+        repeat while i < 3:
+            total = total + i
+            i = i + 1
+        amen
+        say total
+
+        create whole = 10
+        create fraction = 0.25
+        whole = fraction + whole
+        say whole
+    amen
+amen
+
+create sum = Sum()
+sum run
