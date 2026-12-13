@@ -1,5 +1,6 @@
 #include "loop_parallelizer.hpp"
 
+#include <functional>
 #include <algorithm>
 #include <bit>
 #include <iomanip>
@@ -9,6 +10,7 @@
 #include <optional>
 #include <utility>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "ast/expr/grouping_expr.hpp"
 #include "ast/expr/method_call_expr.hpp"
@@ -351,7 +353,7 @@ std::optional<Assignment> getAssignStmt(const Stmt &stmt)
     return std::nullopt;
 }
 
-std::size_t readInitializerStmts(const MethodBody &body, Constants &constants)
+std::size_t readInitializerStmts(const MethodBody &body, Constants &constants, bool allowUpdates = false)
 {
     /**
      * @brief next instruction after var initializations
@@ -361,13 +363,24 @@ std::size_t readInitializerStmts(const MethodBody &body, Constants &constants)
     for (; nextInstruction < body.size(); nextInstruction++)
     {
         const auto assignment = getAssignStmt(*body[nextInstruction]);
-        const bool isVarCreation = assignment && assignment->isVarCreation;
 
         // -----------------------------------------------------
         // If the instruction is not 'create v = c' or 'v = c'
         // then we are 'after' initializations, and we can stop
         // -----------------------------------------------------
-        if (!isVarCreation || constants.contains(assignment->name))
+        const bool isVariableUpdate = assignment && !assignment->isVarCreation;
+        const bool invalidVarUpdate = isVariableUpdate && !allowUpdates;
+        if (!assignment || invalidVarUpdate)
+            break;
+
+        // -------------------------------------------------------------------------------------
+        // Track the last literal assigned before the loop, e.g. create i = 0 followed by i = 3.
+        // -------------------------------------------------------------------------------------
+        const bool alreadyDeclared = constants.contains(assignment->name);
+        const bool redeclaresVariable = assignment->isVarCreation && alreadyDeclared;
+        const bool updatesUndeclaredVariable = !assignment->isVarCreation && !alreadyDeclared;
+
+        if (redeclaresVariable || updatesUndeclaredVariable)
             break;
 
         // --------------------------------------------------
@@ -383,6 +396,8 @@ std::size_t readInitializerStmts(const MethodBody &body, Constants &constants)
 
     return nextInstruction;
 }
+
+} // namespace
 
 struct CountedLoop
 {
@@ -401,6 +416,24 @@ struct CountedLoop
      */
     int indexInitialValue, stopValue;
 
+    enum class Scope
+    {
+        MethodLocals,
+        ProgramGlobals
+    };
+
+    struct Accumulation
+    {
+        Scope scope;
+        std::string accumulator;
+        const Expr *rightExpr; // In total = total + i * i, this points to i * i in the loop body.
+    };
+
+    // -----------------------------------------------------------
+    // A counted loop advances by one until indexVar >= stopValue.
+    // -----------------------------------------------------------
+    std::optional<Accumulation> accumulation = std::nullopt;
+
     std::uint32_t iterationsCount() const
     {
         return indexInitialValue < stopValue ? static_cast<std::uint32_t>(std::int64_t{stopValue} - indexInitialValue)
@@ -408,6 +441,15 @@ struct CountedLoop
     }
 };
 
+namespace
+{
+
+/**
+ * @brief Find the values the loop index will use.
+ *
+ * For example, if i starts at 3, then `repeat while i < 6` with
+ * `i = i + 1` visits 3, 4 and 5.
+ */
 std::optional<CountedLoop> convertToCountedLoop(const RepeatWhileStmt &loop, const Constants &variables)
 {
     // -----------------------------------------------------------------
@@ -479,6 +521,11 @@ std::optional<CountedLoop> convertToCountedLoop(const RepeatWhileStmt &loop, con
     return CountedLoop{indexVar->name, condition->right.get(), leftValue->intValue, rightValue->intValue};
 }
 
+/**
+ * @brief Find the total and the expression after + in one assignment.
+ *
+ * For `total = total + i * i`, return the name `total` and the expression `i * i`.
+ */
 std::optional<Assignment> getLoopAccumulation(const Stmt &statement, const Constants &values, const CountedLoop &loop)
 {
     const auto total = getAssignStmt(statement);
@@ -508,6 +555,257 @@ std::optional<Assignment> getLoopAccumulation(const Stmt &statement, const Const
 
     constexpr auto isCreation = false;
     return Assignment{total->name, addition->right.get(), isCreation};
+}
+
+/**
+ * @brief Analyze a repeat-while loop and attach a CountedLoop plan when it qualifies.
+ *
+ * Recognizes loops that accumulate values calculated independently of
+ * previous iterations, such as:
+ *
+ * @code
+ * create total = 7
+ * create i = 3
+ *
+ * repeat while i < 6:
+ *     total = total + i * i
+ *     i = i + 1
+ * amen
+ * @endcode
+ *
+ * Here, `i * i` can be calculated independently for each iteration:
+ * 3 * 3, 4 * 4 and 5 * 5.
+ *
+ * An expression such as `total * i` is rejected because it depends
+ * on the value of `total` from the previous iteration.
+ *
+ * If the loop qualifies, its CountedLoop plan is attached to the
+ * RepeatWhileStmt through `loop->countedLoop`. Otherwise, the loop
+ * remains unchanged.
+ *
+ * This function only recognizes counted sums; it does not generate SIMD
+ * instructions. SimdLoopPlanner::plan() handles nested loops that
+ * accumulate results from method calls and can be executed using SIMD.
+ */
+void extractCountedSum(const MethodBody &body, CountedLoop::Scope scope)
+{
+    Constants initialVars;
+    constexpr bool allowUpdates = true;
+    const auto nextInstruction = readInitializerStmts(body, initialVars, allowUpdates);
+
+    // ----------------------------
+    // If there is no loop, return
+    // ----------------------------
+    const bool noLoop = nextInstruction == body.size();
+    if (noLoop)
+        return;
+
+    // -------------------------------------------------------------------------------
+    // The last two statements must update the total and advance the index, in that order.
+    // For example, total = total + i * i must use i before i = i + 1 changes it.
+    // -------------------------------------------------------------------------------
+    constexpr std::size_t lastStatements = 2;
+    auto *loop = dynamic_cast<RepeatWhileStmt *>(body[nextInstruction].get());
+    const bool hasRoomForSumAndIncrement = loop && loop->body.size() >= lastStatements;
+    if (!hasRoomForSumAndIncrement)
+        return;
+
+    // -----------------------------------------------------------------------
+    // We need to know which index each iteration uses. For example,
+    // if i starts at 3 and increases by one, the first values are 3, 4, 5, 6.
+    // -----------------------------------------------------------------------
+    auto countedLoop = convertToCountedLoop(*loop, initialVars);
+    if (!countedLoop)
+        return;
+
+    // ----------------------------------------------------------
+    // In `total = total + value`, let's extract `total`, if any.
+    // ----------------------------------------------------------
+    const auto tempVarDeclarationsInLoop = loop->body.size() - lastStatements;
+    const auto total = getLoopAccumulation(*loop->body[tempVarDeclarationsInLoop], initialVars, *countedLoop);
+    if (!total)
+        return;
+
+    // ------------------------------------------------------
+    // Check if we are inside a method or outside (top level)
+    // ------------------------------------------------------
+    const bool insideMethod = scope == CountedLoop::Scope::MethodLocals;
+    const bool loopDeclaresTempVars = tempVarDeclarationsInLoop != 0;
+    if (insideMethod)
+    {
+        // ---------------------------------------------------------------------
+        // Only the returned total escapes the method.
+        // Variables declared inside the loop are private to the method.
+        // Require the loop and its return to be the last two statements.
+        // An extra statement could change the result before the method returns.
+        // ---------------------------------------------------------------------
+        const auto *result = dynamic_cast<const ReturnStmt *>(body.back().get());
+        constexpr std::size_t loopAndReturn = 2;
+        const bool onlyOneStatementAfterLoop = nextInstruction + loopAndReturn == body.size();
+        const bool returnsTotal = result && isSameVar(result->value.get(), total->name);
+
+        if (!onlyOneStatementAfterLoop || !returnsTotal)
+            return;
+    }
+    else if (loopDeclaresTempVars)
+    {
+        // ---------------------------------------------------------------------
+        // The optimized loop preserves only `total` and the loop index `i`.
+        // A temporary variable declared inside the loop may still be read
+        // by later top-level statements. The counted-loop representation
+        // does not preserve these other variables, so we cannot optimize
+        // this loop without changing the program's behavior.
+        //
+        // Example:
+        //  create total = 7
+        //  create i = 3
+        //
+        //  repeat while i < 6:
+        //     create square = i * i  // <--- HERE we have a temp var.
+        //     total = total + square
+        //     i = i + 1
+        //  amen
+        //
+        //  say total
+        //  say square // FIXME: this should not be allowed; square should be out of scope here.
+        //
+        // In the code above, `square` is a temp var that is not preserved
+        // in a our current counted loop.
+        // ---------------------------------------------------------------------
+        return;
+    }
+
+    // ---------------------------------------------------------------------
+    // Check that the expression added to `total` can be calculated without
+    // knowing the result of the previous iteration.
+    //
+    // It may use:
+    // - The loop index, which has a known value in each iteration.
+    // - Variables initialized before the loop, whose values do not change.
+    // - Temporary variables calculated earlier in the same iteration.
+    //
+    // It must not read `total`, directly or through another expression,
+    // because each new value of `total` depends on the previous iteration.
+    // ---------------------------------------------------------------------
+    std::unordered_set<std::string> tempVarsCreatedInLoop;
+    const std::function<bool(const Expr *)> isIndependentOfPreviousIterations = [&](const Expr *expr)
+    {
+        // ---------------------------------------------------------
+        // A number such as 5 has the same value in every iteration.
+        // Other literal types could change the meaning of +.
+        // ---------------------------------------------------------
+        if (const auto *literal = expressionAs<LiteralExpr>(expr))
+            return literal->value.IS_NUMBER;
+
+        // ---------------------------------------------------------------
+        // In total = total + i, each iteration knows its own i.
+        // In total = total + total * i, computing total * i requires
+        // the previous iteration's result. We also reject unknown
+        // variables because we cannot tell where their values come from.
+        // ---------------------------------------------------------------
+        if (const auto *variable = expressionAs<VariableExpr>(expr))
+        {
+            const bool readsRunningTotal = variable->name == total->name;
+            const bool declaredBeforeLoop = initialVars.contains(variable->name);
+            const bool computedThisIteration = tempVarsCreatedInLoop.contains(variable->name);
+
+            return !readsRunningTotal && (declaredBeforeLoop || computedThisIteration);
+        }
+
+        // --------------------------------------------------------------
+        // Calls and other expressions may have side effects.
+        // For example, a call could change a global during the loop.
+        // Let's make sure it's a binary expression (not print, not call)
+        // --------------------------------------------------------------
+        const auto *binary = expressionAs<BinaryExpr>(expr);
+        if (!binary)
+            return false;
+
+        // ----------------------------------------------------------------
+        // Make sure it's an aritmethic operation, and not division by zero
+        // ----------------------------------------------------------------
+        const auto op = binary->op.type;
+        const bool isDivision = op == TokenType::SLASH;
+        const bool isAdditionSubtractionOrMultiplication =
+            op == TokenType::PLUS || op == TokenType::MINUS || op == TokenType::STAR;
+
+        if (isDivision)
+        {
+            // ---------------------------------------------------------------------
+            // Division by zero throws. Only accept a divisor known to stay nonzero.
+            // The initial value of i can be misleading. If i starts at -1,
+            // the next iteration of 10 / i would divide by zero.
+            // ---------------------------------------------------------------------
+            const auto *divisor = getConstantValue(binary->right.get(), initialVars);
+            const bool hasKnownNonzeroValue = divisor && divisor->IS_NUMBER && divisor->toNumber() != 0;
+            const bool divisorIsLoopIndex = isSameVar(binary->right.get(), countedLoop->indexVar);
+
+            if (!hasKnownNonzeroValue || divisorIsLoopIndex)
+                return false;
+        }
+        else if (!isAdditionSubtractionOrMultiplication)
+        {
+            // ---------------------------------------------------------------------
+            // Only addition, subtraction, multiplication and division are supported
+            // by this analysis. Other operators may produce values that cannot be
+            // used in a numeric sum. For example, comparisons produce booleans.
+            // ---------------------------------------------------------------------
+            return false;
+        }
+
+        // --------------------------------------
+        // Check the binary operation recursively
+        // --------------------------------------
+        return isIndependentOfPreviousIterations(binary->left.get()) &&
+               isIndependentOfPreviousIterations(binary->right.get());
+    };
+
+    // --------------------------------------------------------------------------
+    // Every variable declared inside the loop must be calculated independently
+    // of previous iterations. This allows the loop to calculate its value again
+    // for each iteration without depending on values produced by earlier ones.
+    //
+    // A declaration must not reuse a name already declared before the loop
+    // or earlier inside the loop. FIXME: This should have been rejected at parse time.
+    //
+    // For example, reject:
+    //   create square = 10
+    //   repeat while i < 6:
+    //       create square = i * i
+    //       ...
+    //   amen
+    //
+    // The loop declaration cannot reuse the existing `square` variable.
+    // --------------------------------------------------------------------------
+    for (std::size_t i = 0; i < tempVarDeclarationsInLoop; ++i)
+    {
+        // ---------------------------------------------------------
+        // Make sure all declarations of temp vars in the loop come
+        // before calculating the `total = total + ...`
+        // ---------------------------------------------------------
+        const auto assignment = getAssignStmt(*loop->body[i]);
+        const bool declaresVariable = assignment && assignment->isVarCreation;
+        if (!declaresVariable)
+            return;
+
+        // FIXME: This should have been detected at parse time
+        const bool redeclaresExistingVar =
+            initialVars.contains(assignment->name) || tempVarsCreatedInLoop.contains(assignment->name);
+        if (redeclaresExistingVar || !isIndependentOfPreviousIterations(assignment->value))
+            return;
+
+        tempVarsCreatedInLoop.insert(assignment->name);
+    }
+
+    // ----------------------------------
+    // Safe:   total = total + i * i
+    // Unsafe: total = total + total * i
+    // ----------------------------------
+    if (!isIndependentOfPreviousIterations(total->value))
+        return;
+
+    countedLoop->accumulation = CountedLoop::Accumulation{scope, total->name, total->value};
+    loop->countedLoop = std::make_shared<CountedLoop>(std::move(*countedLoop));
 }
 
 FloatingSimdOperand toSimdNumber(const Value &value)
@@ -800,6 +1098,28 @@ private:
     std::size_t calculationIndex = 0;
 };
 
+/**
+ * @brief Plan SIMD execution when a method uses two nested loops to add up
+ * the results of independent method calls to another method.
+ *
+ * @code
+ * create total = 11
+ * create row = 0
+ * repeat while row < 9:
+ *     create col = 0
+ *     repeat while col < 7:
+ *         create factor = 0.25 + col * 2.0 / 7
+ *         create bias = 0.125 + row * 3.0 / 9
+ *         total = total + my countSteps factor, bias
+ *         col = col + 1
+ *     amen
+ *     row = row + 1
+ * amen
+ * return total
+ * @endcode
+ *
+ * extractCountedSum() can check arithmetic such as `total = total + i * i` without method calls.
+ */
 void SimdLoopPlanner::plan()
 {
     readInitializers();
@@ -1559,9 +1879,20 @@ bool SimdLoopPlanner::convertEarlyReturnCondition(const IfStmt *exit)
 
 void LoopParallelizer::run(std::vector<std::unique_ptr<Stmt>> &program) const
 {
+    // --------------------------------
+    // Check for loops outside methods
+    // --------------------------------
+    extractCountedSum(program, CountedLoop::Scope::ProgramGlobals);
+
+    // -------------------------
+    // Now check inside methods
+    // -------------------------
     for (const auto &statement : program)
         if (const auto *klass = dynamic_cast<const CreateClassStmt *>(statement.get()))
             for (const auto &member : klass->body)
                 if (const auto *method = dynamic_cast<const CreateMethodStmt *>(member.get()))
-                    SimdLoopPlanner(*klass, method->body).plan();
+                {
+                    extractCountedSum(method->body, CountedLoop::Scope::MethodLocals); // total = total + i*i
+                    SimdLoopPlanner(*klass, method->body).plan();                      // total = total + function()
+                }
 }

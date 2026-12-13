@@ -28,6 +28,18 @@ public:
     // Optional because SIMD is for JIT, but
     // the code could also run with VM.
     // -----------------------------------
+    /**
+     * @brief Describes a loop that accumulates values calculated without method calls.
+     *
+     * Example: `total = total + i * i`
+     */
+    std::shared_ptr<const struct CountedLoop> countedLoop;
+
+    /**
+     * @brief Describes a loop that accumulates results from independent method calls.
+     *
+     * Example: `total = total + mandelbrot(x, y)`
+     */
     std::shared_ptr<const struct SimdLoopPlan> simdLoopPlan;
 
     RepeatWhileStmt(
