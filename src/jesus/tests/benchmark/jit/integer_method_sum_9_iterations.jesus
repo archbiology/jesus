@@ -1,0 +1,18 @@
+# Run this program with AVX2 enabled and disabled, then compare the results.
+# The loop adds 9 numbers: 3 through 11.
+# To run without SIMD, use JESUS_JIT_NO_SIMD=1
+
+let there be IntegerReduction:
+    purpose run() -> number:
+        create total: number = 2147483647
+        create i: number = 3
+        repeat while i < 12:
+            total = total + i
+            i = i + 1
+        amen
+        return total
+    amen
+amen
+
+create reduction = IntegerReduction()
+say reduction run

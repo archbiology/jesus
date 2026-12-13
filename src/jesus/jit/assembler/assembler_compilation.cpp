@@ -1,5 +1,6 @@
 #include "assembler.hpp"
 #include "optimizer/loop_parallelizer.hpp"
+#include "optimizer/loop_parallelizer/integer_sum_plan.hpp"
 
 #include <cstring>
 #include <iostream>
@@ -40,6 +41,7 @@ bool Assembler::compileToMachineCode(const IR &input)
 
     bool skipNextInstruction = false;
     const auto &simdLoopPlan = input.simdLoopPlan;
+    const auto &integerSumPlan = input.integerSumPlan;
 
     for (std::size_t index = 0; index < ir->instructions.size(); ++index)
     {
@@ -65,6 +67,17 @@ bool Assembler::compileToMachineCode(const IR &input)
         if (canReplaceLoop && emitSimdLoopSum(*simdLoopPlan))
         {
             index = simdLoopPlan->resumeOffset - 1;
+            continue;
+        }
+
+        // ---------------------------------------
+        // Convert IntegerSumPlan to machine code
+        // ---------------------------------------
+        const bool isIntegerSumLoopStart = integerSumPlan && index == integerSumPlan->loopDetails.loopStartOffset;
+        const bool canReplaceIntLoop = isIntegerSumLoopStart && jitCompilationStack.empty();
+        if (canReplaceIntLoop && emitIntegerSum(*integerSumPlan))
+        {
+            index = integerSumPlan->loopDetails.resumeOffset - 1;
             continue;
         }
 

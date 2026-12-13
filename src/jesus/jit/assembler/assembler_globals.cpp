@@ -73,6 +73,12 @@ void Assembler::loadJitContextPointerIntoRDI()
     mov(RDI, qword_ptr(RSP, jitContextOffset));
 }
 
+bool Assembler::emitPushAndStoreGlobal(std::uint32_t globalSlot, const Slot &value)
+{
+    pushSlot(value);
+    return emitStoreGlobal(Instruction{OpCode::WRITE_GLOBAL, globalSlot});
+}
+
 bool Assembler::emitStoreGlobal(const Instruction &instruction)
 {
     if (jitCompilationStack.empty())

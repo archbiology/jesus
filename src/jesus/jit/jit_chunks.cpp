@@ -87,7 +87,7 @@ void JitChunks::dump(const std::string &irHeading) const
         // Show integer plan
         // ------------------
         if (const auto &integerPlan = jitChunk.chunk->integerSumPlan)
-            std::cerr << "  Integer sum plan IR (scalar execution):\n" << integerPlan->describe();
+            std::cerr << "  Integer sum plan IR (before x86 lowering):\n" << integerPlan->describe();
 
         std::cerr << "  Scalar bytecode:\n";
         for (std::size_t i = 0; i < jitChunk.chunk->instructions.size(); ++i)

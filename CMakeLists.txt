@@ -295,6 +295,7 @@ set(JESUS_CPP_FILES
     src/jesus/jit/assembler/x86_64/x86_assembler_comparisons.cpp
     src/jesus/jit/assembler/x86_64/x86_assembler_controls.cpp
     src/jesus/jit/assembler/x86_64/x86_simd_floating_loop_sum.cpp
+    src/jesus/jit/assembler/x86_64/x86_simd_integer_loop_sum.cpp
 )
 
 # --------------------------

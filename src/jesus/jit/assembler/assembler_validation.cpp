@@ -1,4 +1,5 @@
 #include "assembler.hpp"
+#include "optimizer/loop_parallelizer/integer_sum_plan.hpp"
 
 #include <algorithm>
 
@@ -127,6 +128,34 @@ bool Assembler::validateJitStack(
 
     for (std::size_t instructionIndex = 0; instructionIndex < ir.instructions.size(); ++instructionIndex)
     {
+        // ---------------------------------------------------------------
+        // The AVX2 emitter consumes the plan instead of these opcodes.
+        // On the scalar path, validate every opcode as usual so the VM
+        // can take over if the scalar JIT cannot lower the original loop.
+        // ---------------------------------------------------------------
+        if (const auto &plan = ir.integerSumPlan; plan && instructionIndex == plan->loopDetails.loopStartOffset &&
+                                                  tempStack.empty() && canEmitIntegerSum(*plan))
+        {
+            const auto &loop = plan->loopDetails;
+            const bool method = loop.scope == CountedSumScope::MethodLocals;
+            auto &variableTypes = method ? tempLocalVariableTypes : tempGlobalVariableTypes;
+
+            // -----------------------------------------------------
+            // `indexSlot`and `accumulatorSlot` must already exist.
+            // -----------------------------------------------------
+            if (loop.indexSlot >= variableTypes.size() || loop.accumulatorSlot >= variableTypes.size() ||
+                loop.resumeOffset <= instructionIndex || loop.resumeOffset >= ir.instructions.size())
+                return false;
+
+            maxSlots = std::max(maxSlots, std::size_t{1});
+            variableTypes[loop.accumulatorSlot] = JitValueType::Int;
+            if (!method)
+                variableTypes[loop.indexSlot] = JitValueType::Int;
+
+            instructionIndex = loop.resumeOffset - 1;
+            continue;
+        }
+
         const Instruction &instruction = ir.instructions[instructionIndex];
         const OpCode opcode = instruction.opcode;
 

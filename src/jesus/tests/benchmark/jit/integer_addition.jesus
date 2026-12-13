@@ -1,0 +1,15 @@
+let there be IntegerReduction:
+    purpose run() -> number:
+        create i: number = 3
+        create limit: number = 100000013
+        create total: number = 7
+        repeat while i < limit:
+            total = total + i
+            i = i + 1
+        amen
+        return total
+    amen
+amen
+
+create benchmark = IntegerReduction()
+say benchmark run
