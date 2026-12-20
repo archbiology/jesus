@@ -1,0 +1,60 @@
+# Run with --jit and with --jit --no-simd. Both runs must print the same values.
+#
+# The rounding() method starts with 9007199254740992.0 (2^53).
+# At this magnitude, a double cannot represent the next number (2^53 + 1).
+# Therefore, adding 1.0 to total does not change its value.
+#
+# The rounding() method adds 1.0 to total once per loop iteration.
+# This test ensures SIMD preserves that behavior: it must add each lane's
+# value to total separately, rather than adding all four lane values together
+# first and then adding their sum to total.
+# For example, adding four 1.0 values together first produces 4.0, changing
+# the result compared with four separate additions to total.
+#
+# doubles() runs 79,999,999 iterations to measure the arithmetic workload.
+# Its final SIMD batch has three valid lanes. rounding() runs 20,000,001
+# iterations and has one valid lane in its final batch.
+
+# Jesus benchmark
+#
+# Milestones:
+#   [2e11132] Step 148 — Before running double sums in loop with SIMD/AVX2
+#   [       ] Step 149 — After running double sums in loop with SIMD/AVX2
+#
+# Results:
+#   AST [2e11132]:     11.995 s
+#   VM  [2e11132]:      1.377 s
+#   JIT [2e11132]:      0.646 s
+#   JIT [       ]:      0.078 s
+#
+# Machine:
+#   CPU: AMD Ryzen 7 5825U with Radeon Graphics
+#   Cores: 8 physical / 16 logical
+#   RAM: 32 GB
+#   OS: Ubuntu 24.04.4 LTS
+
+let there be Sum:
+    purpose doubles() -> real:
+        create total: real = 7.25
+        create i: number = 3
+        repeat while i < 80000002:
+            total = total + i * 0.25
+            i = i + 1
+        amen
+        return total
+    amen
+
+    purpose rounding() -> real:
+        create total: real = 9007199254740992.0
+        create i: number = 0
+        repeat while i < 20000001:
+            total = total + 1.0
+            i = i + 1
+        amen
+        return total
+    amen
+amen
+
+create sum = Sum()
+say sum doubles
+say sum rounding

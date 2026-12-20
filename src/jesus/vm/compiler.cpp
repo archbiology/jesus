@@ -1,6 +1,7 @@
 #include "compiler.hpp"
 #include "optimizer/loop_parallelizer.hpp"
 #include "optimizer/loop_parallelizer/integer_sum_plan.hpp"
+#include "optimizer/loop_parallelizer/double_sum_plan.hpp"
 #include "ast/stmt/create_method_stmt.hpp"
 #include "ast/expr/get_attr_expr.hpp"
 #include "ast/expr/grouping_expr.hpp"
@@ -13,6 +14,7 @@ Chunk Compiler::compile(const std::vector<std::unique_ptr<Stmt>> &statements)
     chunk.literals.clear();
     chunk.simdLoopPlan.reset();
     chunk.integerSumPlan.reset();
+    chunk.doubleSumPlan.reset();
 
     localSlots.clear();
     localCount = 0;
@@ -1043,13 +1045,19 @@ void Compiler::compileRepeatWhileStmt(const RepeatWhileStmt &stmt)
     patchJump(jumpOut);
     patchLoopJumps(loop);
 
-    // ---------------------------------------------
-    // Save the SIMD plan for integer sums in loops
-    // ---------------------------------------------
-    if (stmt.integerSumPlan)
+    // --------------------------------------------------------------
+    // Attach the SIMD plans for integer and double sums to the chunk
+    // --------------------------------------------------------------
+    const auto attachSumPlan = [this, loopStart]<typename Plan>(
+                                   const std::shared_ptr<const Plan> &fromPlan, std::shared_ptr<const Plan> &toPlan)
     {
-        auto plan = std::make_shared<IntegerSumPlan>(*stmt.integerSumPlan);
-        auto &loopDetails = plan->loopDetails;
+        // ------------------------------------------------------
+        // Only loops recognized by the optimizer have a plan.
+        // ------------------------------------------------------
+        if (!fromPlan)
+            return;
+
+        const auto &loopDetails = fromPlan->loopDetails;
         const auto &variableSlots = compilingMethodBody ? localSlots : globals;
         const auto indexSlot = variableSlots.find(loopDetails.indexName);
         const auto accumulatorSlot = variableSlots.find(loopDetails.accumulatorName);
@@ -1063,13 +1071,16 @@ void Compiler::compileRepeatWhileStmt(const RepeatWhileStmt &stmt)
         const bool accumulatorSlotFound = accumulatorSlot != variableSlots.end();
         if (loopDetails.scope == chunkScope && indexSlotFound && accumulatorSlotFound)
         {
-            loopDetails.indexSlot = indexSlot->second;
-            loopDetails.accumulatorSlot = accumulatorSlot->second;
-            loopDetails.loopStartOffset = loopStart;
-            loopDetails.resumeOffset = currentOffset();
-            currentChunk->integerSumPlan = std::move(plan);
+            auto plan = std::make_shared<Plan>(*fromPlan);
+            plan->loopDetails.indexSlot = indexSlot->second;
+            plan->loopDetails.accumulatorSlot = accumulatorSlot->second;
+            plan->loopDetails.loopStartOffset = loopStart;
+            plan->loopDetails.resumeOffset = currentOffset();
+            toPlan = std::move(plan);
         }
-    }
+    };
+    attachSumPlan(stmt.integerSumPlan, currentChunk->integerSumPlan);
+    attachSumPlan(stmt.doubleSumPlan, currentChunk->doubleSumPlan);
 
     if (stmt.simdLoopPlan && compilingMethodBody)
     {

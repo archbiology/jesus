@@ -59,6 +59,12 @@ ParsedCLI CLIParser::parse(int argc, char **argv)
             continue;
         }
 
+        if (arg == "-n" || arg == "--no-simd")
+        {
+            out.noSimd = true;
+            continue;
+        }
+
         if (arg == "--export-uml")
         {
             out.export_language_uml = true;

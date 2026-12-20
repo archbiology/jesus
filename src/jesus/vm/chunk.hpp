@@ -6,6 +6,7 @@
 
 struct SimdLoopPlan;
 struct IntegerSumPlan;
+struct DoubleSumPlan;
 
 /**
  * @brief Compiled bytecode program.
@@ -44,6 +45,7 @@ public:
     std::vector<Value> literals;
     std::shared_ptr<const SimdLoopPlan> simdLoopPlan;
     std::shared_ptr<const IntegerSumPlan> integerSumPlan;
+    std::shared_ptr<const DoubleSumPlan> doubleSumPlan;
 
     /**
      * @brief Number of local slots used by this chunk when it is a method body.

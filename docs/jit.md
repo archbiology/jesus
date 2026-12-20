@@ -61,6 +61,10 @@ which is useful to inspect the raw bytecode; the test runner sets it for
 `tests/jit/` so those tests exercise real arithmetic instructions instead of
 constants already folded by the optimizer.
 
+Pass `-n` or `--no-simd` with `--jit` to run eligible loops through the
+scalar JIT. Combine it with `--print-ir` to inspect the SIMD plans while
+running the scalar instructions.
+
 ## Adding more IR operations
 
 Extend `jit/assembler.hpp` and `jit/x86_64/x86_assembler.hpp`.

@@ -38,6 +38,8 @@ protected:
     bool emitSimdLoopSum(const SimdLoopPlan &plan) override;
     bool canEmitIntegerSum(const IntegerSumPlan &plan) const override;
     bool emitIntegerSum(const IntegerSumPlan &plan) override;
+    bool canEmitDoubleSum(const DoubleSumPlan &plan) const override;
+    bool emitDoubleSum(const DoubleSumPlan &plan) override;
 
     // ---------
     // Move data

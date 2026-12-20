@@ -1,5 +1,6 @@
 #include "assembler.hpp"
 #include "optimizer/loop_parallelizer/integer_sum_plan.hpp"
+#include "optimizer/loop_parallelizer/double_sum_plan.hpp"
 
 #include <algorithm>
 
@@ -133,10 +134,17 @@ bool Assembler::validateJitStack(
         // On the scalar path, validate every opcode as usual so the VM
         // can take over if the scalar JIT cannot lower the original loop.
         // ---------------------------------------------------------------
-        if (const auto &plan = ir.integerSumPlan; plan && instructionIndex == plan->loopDetails.loopStartOffset &&
-                                                  tempStack.empty() && canEmitIntegerSum(*plan))
+        const auto &integerPlan = ir.integerSumPlan;
+        const auto &doublePlan = ir.doubleSumPlan;
+        const bool canReplaceIntegerLoop = integerPlan &&
+                                           instructionIndex == integerPlan->loopDetails.loopStartOffset &&
+                                           tempStack.empty() && canEmitIntegerSum(*integerPlan);
+        const bool canReplaceDoubleLoop = doublePlan && instructionIndex == doublePlan->loopDetails.loopStartOffset &&
+                                          tempStack.empty() && canEmitDoubleSum(*doublePlan);
+
+        if (canReplaceIntegerLoop || canReplaceDoubleLoop)
         {
-            const auto &loop = plan->loopDetails;
+            const auto &loop = canReplaceIntegerLoop ? integerPlan->loopDetails : doublePlan->loopDetails;
             const bool method = loop.scope == CountedSumScope::MethodLocals;
             auto &variableTypes = method ? tempLocalVariableTypes : tempGlobalVariableTypes;
 
@@ -148,7 +156,7 @@ bool Assembler::validateJitStack(
                 return false;
 
             maxSlots = std::max(maxSlots, std::size_t{1});
-            variableTypes[loop.accumulatorSlot] = JitValueType::Int;
+            variableTypes[loop.accumulatorSlot] = canReplaceIntegerLoop ? JitValueType::Int : JitValueType::Double;
             if (!method)
                 variableTypes[loop.indexSlot] = JitValueType::Int;
 

@@ -3,7 +3,6 @@
 #include <array>
 #include <optional>
 #include <bit>
-#include <cstdlib>
 #include <iostream>
 
 #include "optimizer/loop_parallelizer.hpp"
@@ -13,10 +12,10 @@ namespace jit
 
 bool X86Assembler::emitSimdLoopSum(const SimdLoopPlan &plan)
 {
-    // --------------------------
-    // Check if AVX2 is supported
-    // --------------------------
-    if (std::getenv("JESUS_JIT_NO_SIMD") || !supportsAvx2())
+    // -----------------------------------------------------------------
+    // Use the normal loop when SIMD is disabled or AVX2 is unavailable.
+    // -----------------------------------------------------------------
+    if (noSimd || !supportsAvx2())
         return false;
 
     if (printIr)

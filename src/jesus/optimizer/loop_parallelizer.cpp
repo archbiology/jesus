@@ -1,5 +1,6 @@
 #include "loop_parallelizer.hpp"
 #include "loop_parallelizer/integer_sum_plan.hpp"
+#include "loop_parallelizer/double_sum_plan.hpp"
 
 #include <functional>
 #include <algorithm>
@@ -554,6 +555,13 @@ std::optional<Assignment> getLoopAccumulation(const Stmt &statement, const Const
     return Assignment{total->name, addition->right.get(), isCreation};
 }
 
+std::optional<FloatingSimdOperand> convertExpressionToFloatingSimd(
+    const Expr *expr,
+    const std::unordered_map<std::string, FloatingSimdOperand> &simdVars,
+    std::vector<FloatingSimdInstruction> &simdLoop,
+    unsigned &tempSlotCount,
+    bool allowDivision);
+
 /**
  * @brief Analyze a repeat-while loop and attach a CountedLoop plan when it qualifies.
  *
@@ -809,8 +817,20 @@ void extractCountedSum(const MethodBody &body, CountedLoop::Scope scope)
         .initialIndex = countedLoop->indexInitialValue,
         .iterationCount = countedLoop->iterationsCount(),
     };
-    loop->integerSumPlan = makeIntegerSumPlan(
-        std::move(loopDetails), initialVars, std::span(loop->body).first(tempVarDeclarationsInLoop), *total->value);
+    // Select the first tempVarDeclarationsInLoop items from loop->body.
+    const auto tempDeclarations = std::span(loop->body).first(tempVarDeclarationsInLoop);
+
+    // ------------------------------------------------------------------------
+    // Check the initial value of the accumulator to determine its numeric type.
+    // Create a double sum plan for double accumulators, or an integer sum plan
+    // for integer accumulators.
+    // ------------------------------------------------------------------------
+    if (initialVars.at(total->name).IS_DOUBLE)
+        loop->doubleSumPlan = DoubleSumPlan::makeDoubleSumPlan(
+            std::move(loopDetails), initialVars, tempDeclarations, *total->value, convertExpressionToFloatingSimd);
+    else
+        loop->integerSumPlan = makeIntegerSumPlan(std::move(loopDetails), initialVars, tempDeclarations, *total->value);
+
     loop->countedLoop = std::make_shared<CountedLoop>(std::move(*countedLoop));
 }
 

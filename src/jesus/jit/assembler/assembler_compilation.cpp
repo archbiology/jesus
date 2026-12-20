@@ -1,6 +1,7 @@
 #include "assembler.hpp"
 #include "optimizer/loop_parallelizer.hpp"
 #include "optimizer/loop_parallelizer/integer_sum_plan.hpp"
+#include "optimizer/loop_parallelizer/double_sum_plan.hpp"
 
 #include <cstring>
 #include <iostream>
@@ -42,6 +43,7 @@ bool Assembler::compileToMachineCode(const IR &input)
     bool skipNextInstruction = false;
     const auto &simdLoopPlan = input.simdLoopPlan;
     const auto &integerSumPlan = input.integerSumPlan;
+    const auto &doubleSumPlan = input.doubleSumPlan;
 
     for (std::size_t index = 0; index < ir->instructions.size(); ++index)
     {
@@ -78,6 +80,17 @@ bool Assembler::compileToMachineCode(const IR &input)
         if (canReplaceIntLoop && emitIntegerSum(*integerSumPlan))
         {
             index = integerSumPlan->loopDetails.resumeOffset - 1;
+            continue;
+        }
+
+        // --------------------------------------------------------------
+        // Convert DoubleSumPlan to machine code if SIMD is NOT disabled
+        // --------------------------------------------------------------
+        const bool isDoubleSumLoopStart = doubleSumPlan && index == doubleSumPlan->loopDetails.loopStartOffset;
+        const bool canReplaceDoubleLoop = isDoubleSumLoopStart && jitCompilationStack.empty();
+        if (canReplaceDoubleLoop && emitDoubleSum(*doubleSumPlan))
+        {
+            index = doubleSumPlan->loopDetails.resumeOffset - 1;
             continue;
         }
 
