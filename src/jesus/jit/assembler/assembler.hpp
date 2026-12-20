@@ -174,6 +174,16 @@ protected:
     {
         return false;
     }
+
+    virtual bool canEmitDoubleSum(const DoubleSumPlan &) const
+    {
+        return false;
+    }
+    virtual bool emitDoubleSum(const DoubleSumPlan &)
+    {
+        return false;
+    }
+
     bool emitPushAndStoreGlobal(std::uint32_t globalSlot, const Slot &value);
 
     /**

@@ -1,0 +1,37 @@
+# Run with --jit and with --jit --no-simd. Both runs should print the same values.
+#
+# The loop runs 19,999,997 iterations, which is not divisible by four.
+# AVX2 processes four iterations per batch, so the final batch has only one
+# valid lane. This test checks that SIMD processes that lane without adding
+# values from the three unused lanes.
+
+# Jesus benchmark
+#
+# Milestones:
+#   [2e11132] Step 148 — Before running double sums in loop with SIMD/AVX2
+#   [       ] Step 149 — After running double sums in loop with SIMD/AVX2
+#
+# Results:
+#   AST [2e11132]:      2.792 s
+#   VM  [2e11132]:      0.745 s
+#   JIT [2e11132]:      0.255 s
+#   JIT [       ]:      0.021 s
+#
+# Machine:
+#   CPU: AMD Ryzen 7 5825U with Radeon Graphics
+#   Cores: 8 physical / 16 logical
+#   RAM: 32 GB
+#   OS: Ubuntu 24.04.4 LTS
+
+create total: real = 1.0
+create i: number = 0
+create factor = 0.25
+total = 7.25
+i = 3
+repeat while i < 20000000:
+    total = total + (i * factor + 0.125)
+    i = i + 1
+amen
+say total
+say i
+say factor
