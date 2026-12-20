@@ -22,30 +22,27 @@ namespace jit
 namespace
 {
 
-constexpr unsigned laneCount = 4;
+constexpr auto laneCount = DoubleSumPlan::laneCount;
 // -----------------------------------------------------------------------
 // Slot zero holds the indices. Slots 1 through 11 hold expression results.
-// Registers 12 through 15 are reserved for loop state and constant inputs.
+// YMM5 through YMM15 hold these results. Registers 0 through 4 hold the
+// indices, step, running total and input values.
 // -----------------------------------------------------------------------
-constexpr std::array slotRegisters{
-    asmjit::x86::ymm0,
-    asmjit::x86::ymm1,
-    asmjit::x86::ymm2,
-    asmjit::x86::ymm3,
-    asmjit::x86::ymm4,
-    asmjit::x86::ymm5,
-    asmjit::x86::ymm6,
-    asmjit::x86::ymm7,
-    asmjit::x86::ymm8,
-    asmjit::x86::ymm9,
-    asmjit::x86::ymm10,
-    asmjit::x86::ymm11};
+constexpr auto registerForSlot(unsigned slot)
+{
+    return asmjit::x86::ymm(slot == 0 ? SumLoopRegisters::index : SumLoopRegisters::firstTemporary + slot - 1);
+}
 
 } // namespace
 
 bool X86Assembler::canEmitDoubleSum(const DoubleSumPlan &plan) const
 {
-    return !noSimd && supportsAvx2() && plan.tempSlotCount <= slotRegisters.size();
+    // ----------------------------------------------------------------
+    // Each result calculated along the way gets its own register. When
+    // there are too few registers, we run one loop iteration at a time
+    // because this code has nowhere else to keep the extra results.
+    // ----------------------------------------------------------------
+    return !noSimd && supportsAvx2() && plan.tempSlotCount <= (SumLoopRegisters::temporaryCount + 1);
 }
 
 bool X86Assembler::emitDoubleSum(const DoubleSumPlan &plan)
@@ -60,12 +57,12 @@ bool X86Assembler::emitDoubleSum(const DoubleSumPlan &plan)
         return false;
 
     const auto &loop = plan.loopDetails;
-    constexpr auto indices = ymm0;
-    constexpr auto indexStep = ymm12;
-    constexpr auto total = xmm13;
-    constexpr auto leftConstant = ymm14;
-    constexpr auto rightConstant = ymm15;
-    constexpr auto laneToAdd = xmm15;
+    constexpr auto indices = registerForSlot(0);
+    constexpr auto indexStep = ymm(SumLoopRegisters::indexStep); // YMM1
+    constexpr auto total = xmm(SumLoopRegisters::total);
+    constexpr auto leftConstant = ymm(SumLoopRegisters::leftConstant);
+    constexpr auto rightConstant = ymm(SumLoopRegisters::rightConstant);
+    constexpr auto laneToAdd = xmm(SumLoopRegisters::rightConstant);
     constexpr auto remainingBatches = ecx;
     const auto fullBatches = loop.iterationCount / laneCount;
     const auto remainingLanes = loop.iterationCount % laneCount;
@@ -94,7 +91,7 @@ bool X86Assembler::emitDoubleSum(const DoubleSumPlan &plan)
     const auto loadOperand = [&](const FloatingSimdOperand &operand, Vec constantRegister) -> Vec
     {
         if (!operand.isConstant)
-            return slotRegisters[operand.slot];
+            return registerForSlot(operand.slot);
 
         broadcastDouble(constantRegister, operand.constant);
         return constantRegister;
@@ -108,7 +105,7 @@ bool X86Assembler::emitDoubleSum(const DoubleSumPlan &plan)
         for (const auto &operation : plan.operations)
         {
             const auto left = loadOperand(operation.left, leftConstant);
-            const auto destination = slotRegisters[operation.resultSlot];
+            const auto destination = registerForSlot(operation.resultSlot);
 
             // ------------------------------------------------------
             // A copy has just one input. Only arithmetic reads both.

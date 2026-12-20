@@ -7,9 +7,10 @@
 
 struct DoubleSumPlan
 {
+    static constexpr unsigned laneCount = 4;
+
     SumLoopDetails loopDetails;
     double initialAccumulatorValue;
-    std::string expressionToAddText;
     std::vector<jit::FloatingSimdInstruction> operations;
     jit::FloatingSimdOperand valueToAdd;
 

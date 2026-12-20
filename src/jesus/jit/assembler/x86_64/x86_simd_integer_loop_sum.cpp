@@ -15,18 +15,25 @@ namespace
 
 // ----------------------------------------------------------
 // YMM0          Eight current loop indices
-// YMM1–YMM11    Intermediate expression results
-// YMM12         Index increment for the next batch
-// YMM13         Eight running lane totals
-// YMM14–YMM15   Temp registers for literals and other things
+// YMM1          Index increment for the next batch
+// YMM2          Eight running lane totals
+// YMM3–YMM4     Literal operands and last batch masking
+// YMM5–YMM15    Intermediate expression results
 // ----------------------------------------------------------
-constexpr std::array tempRegisters{YMM1, YMM2, YMM3, YMM4, YMM5, YMM6, YMM7, YMM8, YMM9, YMM10, YMM11};
+constexpr std::array ymmRegisters{
+    YMM0, YMM1, YMM2, YMM3, YMM4, YMM5, YMM6, YMM7,
+    YMM8, YMM9, YMM10, YMM11, YMM12, YMM13, YMM14, YMM15};
 
 } // namespace
 
 bool X86Assembler::canEmitIntegerSum(const IntegerSumPlan &plan) const
 {
-    return !noSimd && supportsAvx2() && plan.operations.size() <= tempRegisters.size();
+    // ----------------------------------------------------------------
+    // Each result calculated along the way gets its own register. When
+    // there are too few registers, we run one loop iteration at a time
+    // because this code has nowhere else to keep the extra results.
+    // ----------------------------------------------------------------
+    return !noSimd && supportsAvx2() && plan.operations.size() <= SumLoopRegisters::temporaryCount;
 }
 
 bool X86Assembler::emitIntegerSum(const IntegerSumPlan &plan)
@@ -34,17 +41,21 @@ bool X86Assembler::emitIntegerSum(const IntegerSumPlan &plan)
     // ----------------------------------------------------------
     // One 256-bit YMM register holds eight 32-bit integer lanes.
     // ----------------------------------------------------------
-    constexpr std::uint32_t laneCount = 8;
+    constexpr auto laneCount = IntegerSumPlan::laneCount;
 
     if (!canEmitIntegerSum(plan))
         return false;
 
     const auto &loop = plan.loopDetails;
-    constexpr auto indices = YMM0;
-    constexpr auto indexStep = YMM12;
-    constexpr auto laneTotals = YMM13;
-    constexpr auto leftLiteral = YMM14;
-    constexpr auto rightLiteral = YMM15;
+    constexpr auto indices = ymmRegisters[SumLoopRegisters::index];
+    constexpr auto indexStep = ymmRegisters[SumLoopRegisters::indexStep];
+    constexpr auto laneTotals = ymmRegisters[SumLoopRegisters::total];
+    constexpr auto leftLiteral = ymmRegisters[SumLoopRegisters::leftConstant];
+    constexpr auto rightLiteral = ymmRegisters[SumLoopRegisters::rightConstant];
+    constexpr auto indexStepLowHalf = XMM1;
+    constexpr auto laneTotalsLowHalf = XMM2;
+    constexpr auto leftLiteralLowHalf = XMM3;
+    constexpr auto rightLiteralLowHalf = XMM4;
     constexpr auto remainingBatches = ECX;
     constexpr auto result = EAX;
     const auto fullBatches = loop.iterationCount / laneCount;
@@ -60,7 +71,7 @@ bool X86Assembler::emitIntegerSum(const IntegerSumPlan &plan)
         vpbroadcastd(lanes, lowHalf);
     };
 
-    const auto loadOperand = [&](IntegerSumOperand operand, SimdRegister scratch, SimdRegister lowHalf) -> SimdRegister
+    const auto loadOperand = [&](const IntegerSumOperand &operand, SimdRegister scratch, SimdRegister lowHalf) -> SimdRegister
     {
         switch (operand.kind)
         {
@@ -68,7 +79,7 @@ bool X86Assembler::emitIntegerSum(const IntegerSumPlan &plan)
             return indices;
 
         case IntegerSumOperand::Kind::Temporary:
-            return tempRegisters[operand.value];
+            return ymmRegisters[SumLoopRegisters::firstTemporary + operand.value];
 
         case IntegerSumOperand::Kind::Literal:
             broadcastInteger(scratch, lowHalf, operand.value);
@@ -84,9 +95,9 @@ bool X86Assembler::emitIntegerSum(const IntegerSumPlan &plan)
         for (std::size_t operationIndex = 0; operationIndex < plan.operations.size(); ++operationIndex)
         {
             const auto &operation = plan.operations[operationIndex];
-            const auto left = loadOperand(operation.left, leftLiteral, XMM14);
-            const auto right = loadOperand(operation.right, rightLiteral, XMM15);
-            const auto destination = tempRegisters[operationIndex];
+            const auto left = loadOperand(operation.left, leftLiteral, leftLiteralLowHalf);
+            const auto right = loadOperand(operation.right, rightLiteral, rightLiteralLowHalf);
+            const auto destination = ymmRegisters[SumLoopRegisters::firstTemporary + operationIndex];
             switch (operation.op)
             {
             case IntegerSumOperation::Operator::Add:
@@ -102,7 +113,7 @@ bool X86Assembler::emitIntegerSum(const IntegerSumPlan &plan)
                 break;
             }
         }
-        return loadOperand(plan.valueToAdd, leftLiteral, XMM14);
+        return loadOperand(plan.valueToAdd, leftLiteral, leftLiteralLowHalf);
     };
 
     const auto indexOffsets = newJumpLabel();
@@ -120,7 +131,7 @@ bool X86Assembler::emitIntegerSum(const IntegerSumPlan &plan)
     // A loop shorter than eight terms has no full batch to execute.
     if (fullBatches != 0)
     {
-        broadcastInteger(indexStep, XMM12, laneCount);
+        broadcastInteger(indexStep, indexStepLowHalf, laneCount);
         mov(remainingBatches, fullBatches);
         bind(batchStart);
         const auto terms = calculateTerms();
@@ -144,7 +155,7 @@ bool X86Assembler::emitIntegerSum(const IntegerSumPlan &plan)
     // to accumulate all eight lanes into the lowest dword. Every add
     // wraps at 32 bits, just as the scalar sum does.
     vextracti128(XMM0, laneTotals);
-    vpaddd(XMM0, XMM0, XMM13);
+    vpaddd(XMM0, XMM0, laneTotalsLowHalf);
     vpsrldq(XMM1, XMM0, 2 * sizeof(std::uint32_t));
     vpaddd(XMM0, XMM0, XMM1);
     vpsrldq(XMM1, XMM0, sizeof(std::uint32_t));
