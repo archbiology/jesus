@@ -29,14 +29,49 @@ std::string DoubleSumPlan::describe() const
 
     out << "    index " << loopDetails.indexName << " (" << scope << " slot " << loopDetails.indexSlot << ") starts at "
         << loopDetails.initialIndex << ", iterations=" << loopDetails.iterationCount << '\n'
+        << "    AVX2 lanes per batch=" << laneCount << ", full batches=" << loopDetails.iterationCount / laneCount
+        << ", valid lanes in final partial batch=" << loopDetails.iterationCount % laneCount << '\n'
         << "    accumulator " << loopDetails.accumulatorName << " (" << scope << " slot " << loopDetails.accumulatorSlot
-        << ") starts at " << initialAccumulatorValue << '\n'
-        << "    expression to add: " << expressionToAddText << '\n';
+        << ") starts at " << initialAccumulatorValue << '\n';
+
+    if (tempSlotCount <= SumLoopRegisters::temporaryCount + 1)
+    {
+        out << "    Planned AVX2 register assignments:\n"
+            << "      slot[0] -> ymm" << SumLoopRegisters::index << " # " << loopDetails.indexName << '\n';
+
+        for (const auto &operation : operations)
+        {
+            const auto slot = operation.resultSlot;
+            out << "      slot[" << slot << "] -> ymm" << SumLoopRegisters::firstTemporary + slot - 1;
+            if (!operation.destinationVarname.empty())
+                out << " # " << operation.destinationVarname;
+
+            out << '\n';
+        }
+
+        out << "      running total -> xmm" << SumLoopRegisters::total << " # " << loopDetails.accumulatorName << '\n';
+    }
+
+    std::vector<std::string> sourceExpressions(tempSlotCount);
+    const auto sourceOperand = [&](const FloatingSimdOperand &operand) -> std::string
+    {
+        if (!operand.sourceVarname.empty())
+            return operand.sourceVarname;
+
+        if (!operand.isConstant)
+            return operand.slot == 0 ? loopDetails.indexName : sourceExpressions[operand.slot];
+
+        std::ostringstream number;
+        number.imbue(out.getloc());
+        number << std::setprecision(out.precision()) << operand.constant;
+        return number.str();
+    };
 
     for (const auto &instruction : operations)
     {
         using enum jit::FloatingSimdOperation;
         const char *opcode = "";
+        const char *op = "";
         switch (instruction.operation)
         {
         case Copy:
@@ -44,15 +79,19 @@ std::string DoubleSumPlan::describe() const
             break;
         case Add:
             opcode = "ADD_F64";
+            op = " + ";
             break;
         case Subtract:
             opcode = "SUBTRACT_F64";
+            op = " - ";
             break;
         case Multiply:
             opcode = "MULTIPLY_F64";
+            op = " * ";
             break;
         case Divide:
             opcode = "DIVIDE_F64";
+            op = " / ";
             break;
         }
         out << "    slot[" << instruction.resultSlot << "] = " << opcode << ' ';
@@ -61,17 +100,28 @@ std::string DoubleSumPlan::describe() const
         // ---------------------------------------------------------------
         // Copy reads one value. Arithmetic needs a left and right value.
         // ---------------------------------------------------------------
+        auto expression = sourceOperand(instruction.left);
         if (instruction.operation != Copy)
         {
             out << ", ";
             printOperand(instruction.right);
+            expression += op + sourceOperand(instruction.right);
         }
-        out << '\n';
+        out << "  # ";
+        if (!instruction.destinationVarname.empty())
+            out << instruction.destinationVarname << " = ";
+
+        out << expression << '\n';
+        sourceExpressions[instruction.resultSlot] = '(' + expression + ')';
     }
 
+    const auto expressionToAdd = sourceOperand(valueToAdd);
+    out << "    expression to add: " << expressionToAdd << '\n';
     out << "    add ";
     printOperand(valueToAdd);
-    out << " to " << loopDetails.accumulatorName << " in source order\n"
+    out << "  # " << loopDetails.accumulatorName << " = " << loopDetails.accumulatorName << " + " << expressionToAdd
+        << '\n'
+        << "    Add each valid lane directly to the running total in loop order to preserve rounding.\n"
         << "    scalar bytecode range [" << loopDetails.loopStartOffset << ", " << loopDetails.resumeOffset << ")\n";
 
     return out.str();
@@ -129,7 +179,6 @@ std::shared_ptr<const DoubleSumPlan> DoubleSumPlan::makeDoubleSumPlan(
     return std::make_shared<DoubleSumPlan>(DoubleSumPlan{
         std::move(loopDetails),
         initialAccumulatorValue.doubleValue,
-        expressionToAdd.toString(),
         std::move(operations),
         *valueToAdd,
         tempSlotCount});

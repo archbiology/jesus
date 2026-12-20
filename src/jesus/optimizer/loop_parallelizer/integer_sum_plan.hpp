@@ -33,6 +33,18 @@ struct SumLoopDetails
     std::size_t resumeOffset = 0;
 };
 
+// AVX2/SIMD YMM registers printed with --print-ir
+struct SumLoopRegisters
+{
+    static constexpr unsigned index = 0;
+    static constexpr unsigned indexStep = 1;
+    static constexpr unsigned total = 2;
+    static constexpr unsigned leftConstant = 3;
+    static constexpr unsigned rightConstant = 4;
+    static constexpr unsigned firstTemporary = 5;
+    static constexpr unsigned temporaryCount = 16 - firstTemporary;
+};
+
 struct IntegerSumOperand
 {
     enum class Kind
@@ -46,6 +58,7 @@ struct IntegerSumOperand
 
     // Literal bits for ints, or slot number.
     std::uint32_t value = 0;
+    std::string sourceVarname;
 };
 
 struct IntegerSumOperation
@@ -60,15 +73,15 @@ struct IntegerSumOperation
     Operator op;
     IntegerSumOperand left;
     IntegerSumOperand right;
+    std::string destinationVarname;
 };
 
 struct IntegerSumPlan
 {
+    static constexpr unsigned laneCount = 8;
+
     SumLoopDetails loopDetails;
     std::int32_t initialAcccumulatorValue;
-
-    // Original expression for --print-ir, for example i * i.
-    std::string expressionToAddText;
 
     std::vector<IntegerSumOperation> operations;
 

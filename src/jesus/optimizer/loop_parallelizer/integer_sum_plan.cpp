@@ -13,16 +13,16 @@
 
 std::string IntegerSumPlan::describe() const
 {
-    const auto describeOperand = [&](const IntegerSumOperand &operand) -> std::string
+    const auto describeOperand = [](const IntegerSumOperand &operand) -> std::string
     {
         switch (operand.kind)
         {
         case IntegerSumOperand::Kind::Index:
-            return loopDetails.indexName;
+            return "slot[0]";
         case IntegerSumOperand::Kind::Literal:
             return std::to_string(std::bit_cast<std::int32_t>(operand.value));
         case IntegerSumOperand::Kind::Temporary:
-            return "%" + std::to_string(operand.value);
+            return "slot[" + std::to_string(operand.value + 1) + ']';
         }
         return {};
     };
@@ -32,9 +32,42 @@ std::string IntegerSumPlan::describe() const
     std::ostringstream out;
     out << "    index " << loopDetails.indexName << " (" << scope << " slot " << loopDetails.indexSlot << ") starts at "
         << loopDetails.initialIndex << ", iterations=" << loopDetails.iterationCount << '\n'
+        << "    AVX2 lanes per batch=" << laneCount << ", full batches=" << loopDetails.iterationCount / laneCount
+        << ", valid lanes in final partial batch=" << loopDetails.iterationCount % laneCount << '\n'
         << "    accumulator " << loopDetails.accumulatorName << " (" << scope << " slot " << loopDetails.accumulatorSlot
-        << ") starts at " << initialAcccumulatorValue << '\n'
-        << "    expression to add: " << expressionToAddText << '\n';
+        << ") starts at " << initialAcccumulatorValue << '\n';
+
+    if (operations.size() <= SumLoopRegisters::temporaryCount)
+    {
+        out << "    Planned AVX2 register assignments:\n"
+            << "      slot[0] -> ymm" << SumLoopRegisters::index << " # " << loopDetails.indexName << '\n';
+
+        for (std::size_t slot = 0; slot < operations.size(); ++slot)
+        {
+            out << "      slot[" << slot + 1 << "] -> ymm" << SumLoopRegisters::firstTemporary + slot;
+            if (!operations[slot].destinationVarname.empty())
+                out << " # " << operations[slot].destinationVarname;
+
+            out << '\n';
+        }
+
+        out << "      lane totals -> ymm" << SumLoopRegisters::total << " # " << loopDetails.accumulatorName << '\n';
+    }
+
+    std::vector<std::string> sourceExpressions;
+    const auto sourceOperand = [&](const IntegerSumOperand &operand) -> std::string
+    {
+        if (!operand.sourceVarname.empty())
+            return operand.sourceVarname;
+
+        if (operand.kind == IntegerSumOperand::Kind::Temporary)
+            return sourceExpressions[operand.value];
+
+        if (operand.kind == IntegerSumOperand::Kind::Index)
+            return loopDetails.indexName;
+
+        return describeOperand(operand);
+    };
 
     for (std::size_t operationIndex = 0; operationIndex < operations.size(); ++operationIndex)
     {
@@ -42,10 +75,21 @@ std::string IntegerSumPlan::describe() const
         const char *op = operation.op == IntegerSumOperation::Operator::Add        ? "+"
                          : operation.op == IntegerSumOperation::Operator::Subtract ? "-"
                                                                                    : "*";
-        out << "    %" << operationIndex << " = " << describeOperand(operation.left) << ' ' << op << ' '
-            << describeOperand(operation.right) << '\n';
+        out << "    slot[" << operationIndex + 1 << "] = " << describeOperand(operation.left) << ' ' << op << ' '
+            << describeOperand(operation.right) << "  # ";
+        const auto expression = sourceOperand(operation.left) + ' ' + op + ' ' + sourceOperand(operation.right);
+        if (!operation.destinationVarname.empty())
+            out << operation.destinationVarname << " = ";
+        out << expression << '\n';
+
+        sourceExpressions.push_back('(' + expression + ')');
     }
-    out << "    add " << describeOperand(valueToAdd) << " to " << loopDetails.accumulatorName << '\n'
+    const auto expressionToAdd = sourceOperand(valueToAdd);
+    out << "    expression to add: " << expressionToAdd << '\n';
+    out << "    add " << describeOperand(valueToAdd) << "  # " << loopDetails.accumulatorName
+        << " = " << loopDetails.accumulatorName << " + " << expressionToAdd << '\n'
+        << "    Keep a running sum in each lane and skip unused lanes in the tail.\n"
+        << "    Combine the lane sums and add the initial total with 32-bit wraparound.\n"
         << "    scalar bytecode range [" << loopDetails.loopStartOffset << ", " << loopDetails.resumeOffset << ")\n";
 
     return out.str();
@@ -82,7 +126,12 @@ std::optional<IntegerSumOperand> toIntegerSumOperand(
     if (const auto *variable = dynamic_cast<const VariableExpr *>(expression))
     {
         const auto var = variables.find(variable->name);
-        return var == variables.end() ? std::nullopt : std::optional{var->second};
+        if (var == variables.end())
+            return std::nullopt;
+
+        auto operand = var->second;
+        operand.sourceVarname = variable->name;
+        return operand;
     }
 
     const auto *binary = dynamic_cast<const BinaryExpr *>(expression);
@@ -154,10 +203,14 @@ std::shared_ptr<const IntegerSumPlan> makeIntegerSumPlan(
     {
         // Discovery already proved these are private declarations in order.
         const auto &declaration = static_cast<const CreateVarStmt &>(*statement);
+        const auto firstOperation = operations.size();
         const auto intValue = toIntegerSumOperand(declaration.value.get(), variables, operations);
 
         if (!intValue)
             return nullptr;
+
+        if (operations.size() > firstOperation)
+            operations.back().destinationVarname = declaration.name;
 
         variables.emplace(declaration.name, *intValue);
     }
@@ -170,10 +223,6 @@ std::shared_ptr<const IntegerSumPlan> makeIntegerSumPlan(
     if (!valueToAdd)
         return nullptr;
 
-    return std::make_shared<IntegerSumPlan>(IntegerSumPlan{
-        std::move(loopDetails),
-        initialAccumulatorValue.intValue,
-        expressionToAdd.toString(),
-        std::move(operations),
-        *valueToAdd});
+    return std::make_shared<IntegerSumPlan>(
+        IntegerSumPlan{std::move(loopDetails), initialAccumulatorValue.intValue, std::move(operations), *valueToAdd});
 }

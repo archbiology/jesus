@@ -261,6 +261,10 @@ static asmjit::x86::Vec toAsmJit(SimdRegister reg)
         return xmm0;
     case SimdRegister::XMM1:
         return xmm1;
+    case SimdRegister::XMM2:
+        return xmm2;
+    case SimdRegister::XMM4:
+        return xmm4;
 
     case SimdRegister::XMM12:
         return xmm12;
