@@ -26,7 +26,7 @@ constexpr std::array tempRegisters{YMM1, YMM2, YMM3, YMM4, YMM5, YMM6, YMM7, YMM
 
 bool X86Assembler::canEmitIntegerSum(const IntegerSumPlan &plan) const
 {
-    return !std::getenv("JESUS_JIT_NO_SIMD") && supportsAvx2() && plan.operations.size() <= tempRegisters.size();
+    return !noSimd && supportsAvx2() && plan.operations.size() <= tempRegisters.size();
 }
 
 bool X86Assembler::emitIntegerSum(const IntegerSumPlan &plan)

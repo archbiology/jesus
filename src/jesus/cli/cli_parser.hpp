@@ -21,6 +21,7 @@ struct ParsedCLI
 
     bool useVm = false;
     bool useJit = false;
+    bool noSimd = false;  // Do not parallelize loops using SIMD/AVX2
     bool printIr = false; // IR = intermediate representation
 
     std::string filename;          // ex: "serve" or serve.jesus

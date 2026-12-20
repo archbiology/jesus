@@ -62,7 +62,7 @@ const char *JitEngine::assemblerName() const
     return assembler ? assembler->name() : "none";
 }
 
-bool JitEngine::execute(const IR &ir, bool printIr)
+bool JitEngine::execute(const IR &ir, bool noSimd, bool printIr)
 {
     if (!assembler)
         return false;
@@ -91,6 +91,7 @@ bool JitEngine::execute(const IR &ir, bool printIr)
             return false;
         }
 
+        assembler->setNoSimd(noSimd);
         assembler->setPrintIr(printIr);
         assembler->setChunksMap(jitChunks.map());
 

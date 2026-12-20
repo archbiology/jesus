@@ -9,7 +9,7 @@
 #include "jit/jit_chunks.hpp"
 #include <cstdlib>
 
-void Faith::interpret(Interpreter &jesus, const std::string &source, const std::string &moduleName, bool printIr)
+void Faith::interpret(Interpreter &jesus, const std::string &source, const std::string &moduleName, bool noSimd, bool printIr)
 {
     Lexer lexer;
     auto tokens = lexer.tokenize(source);
@@ -50,7 +50,7 @@ void Faith::interpret(Interpreter &jesus, const std::string &source, const std::
 
             // The assembler may not implement this chunk yet (unsupported
             // opcode); in that case the VM runs the very same IR.
-            if (assembler.execute(chunk, printIr))
+            if (assembler.execute(chunk, noSimd, printIr))
                 return;
         }
 
@@ -90,7 +90,7 @@ void Faith::interpret(Interpreter &jesus, const std::string &source, const std::
     }
 }
 
-int Faith::execute(std::string filename, bool printIr)
+int Faith::execute(std::string filename, bool noSimd, bool printIr)
 {
     try
     {
@@ -100,7 +100,7 @@ int Faith::execute(std::string filename, bool printIr)
         auto newModule = Interpreter::createModule(moduleName, filename);
         Interpreter jesus(newModule, useVm, keepAst);
 
-        interpret(jesus, source, moduleName, printIr);
+        interpret(jesus, source, moduleName, noSimd, printIr);
         return 0;
     }
     catch (const std::exception &e)

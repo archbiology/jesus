@@ -96,6 +96,11 @@ public:
         chunksMap = &targets;
     }
 
+    void setNoSimd(bool isItEnabled)
+    {
+        noSimd = isItEnabled;
+    }
+
     void setPrintIr(bool isItEnabled)
     {
         printIr = isItEnabled;
@@ -111,6 +116,7 @@ public:
 protected:
     /** @brief print the Intermediate Representation (IR)? */
     bool printIr = false;
+    bool noSimd = false;
 
     /**
      * @brief Validates @p ir and computes the maximum native stack depth.
