@@ -51,6 +51,8 @@ std::unique_ptr<Stmt> IfStmtRule::parse(ParserContext &ctx)
     {
         if (auto stmt = grammar::Print->parse(ctx))
             thenBranch.push_back(std::move(stmt));
+        else if (auto stmt = grammar::Wait->parse(ctx))
+            thenBranch.push_back(std::move(stmt));
         else if (auto stmt = grammar::CreateVar->parse(ctx))
             thenBranch.push_back(std::move(stmt));
         else if (auto stmt = grammar::UpdateVar->parse(ctx))
@@ -92,6 +94,8 @@ std::unique_ptr<Stmt> IfStmtRule::parse(ParserContext &ctx)
         while (!ctx.check(TokenType::AMEN) && !ctx.isAtEnd())
         {
             if (auto stmt = grammar::Print->parse(ctx))
+                otherwiseBranch.push_back(std::move(stmt));
+            else if (auto stmt = grammar::Wait->parse(ctx))
                 otherwiseBranch.push_back(std::move(stmt));
             else if (auto stmt = grammar::CreateVar->parse(ctx))
                 otherwiseBranch.push_back(std::move(stmt));

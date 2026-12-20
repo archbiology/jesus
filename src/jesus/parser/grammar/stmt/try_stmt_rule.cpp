@@ -130,6 +130,9 @@ std::unique_ptr<Stmt> TryStmtRule::parseStmt(ParserContext &ctx, std::string &bl
     if (auto print = grammar::Print->parse(ctx))
         return print;
 
+    if (auto wait = grammar::Wait->parse(ctx))
+        return wait;
+
     if (auto stmt = grammar::IfStmt->parse(ctx))
         return stmt;
 

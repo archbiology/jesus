@@ -138,6 +138,8 @@ std::vector<std::unique_ptr<Stmt>> ForEachStmtRule::parseBody(ParserContext &ctx
     {
         if (auto stmt = grammar::Print->parse(ctx))
             body.push_back(std::move(stmt));
+        else if (auto stmt = grammar::Wait->parse(ctx))
+            body.push_back(std::move(stmt));
         else if (auto stmt = grammar::CreateVar->parse(ctx))
             body.push_back(std::move(stmt));
         else if (auto stmt = grammar::UpdateVar->parse(ctx))

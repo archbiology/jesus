@@ -5,6 +5,7 @@
 #include "ast/stmt/repeat_forever_stmt.hpp"
 #include "ast/stmt/for_each_stmt.hpp"
 #include "ast/stmt/print_stmt.hpp"
+#include "ast/stmt/wait_stmt.hpp"
 #include "ast/stmt/create_var_stmt.hpp"
 #include "ast/stmt/update_var_stmt.hpp"
 #include "ast/stmt/assign_stmt.hpp"
@@ -17,6 +18,7 @@
 #include "ast/stmt/create_var_type_stmt.hpp"
 
 #include "ast/expr/literal_expr.hpp"
+#include "ast/expr/interval_expr.hpp"
 #include "ast/expr/variable_expr.hpp"
 #include "ast/expr/grouping_expr.hpp"
 #include "ast/expr/unary_expr.hpp"
@@ -182,6 +184,21 @@ std::unique_ptr<Stmt> LoopUnroller::cloneStatement(const Stmt &statement) const
         return std::make_unique<PrintStmt>(print->type, print->message ? cloneExpression(*print->message) : nullptr);
     }
 
+    if (auto wait = dynamic_cast<const WaitStmt *>(&statement))
+    {
+        std::unique_ptr<IntervalExpr> interval;
+        if (wait->interval)
+        {
+            auto value = wait->interval->value ? cloneExpression(*wait->interval->value) : nullptr;
+            if (!value)
+                return nullptr;
+
+            interval = std::make_unique<IntervalExpr>(std::move(value), wait->interval->unit);
+        }
+
+        return std::make_unique<WaitStmt>(std::move(interval));
+    }
+
     if (auto create = dynamic_cast<const CreateVarStmt *>(&statement))
     {
         return std::make_unique<CreateVarStmt>(
@@ -277,6 +294,15 @@ std::unique_ptr<Expr> LoopUnroller::cloneExpression(const Expr &expression) cons
 {
     if (auto literal = dynamic_cast<const LiteralExpr *>(&expression))
         return std::make_unique<LiteralExpr>(literal->value, literal->type);
+
+    if (auto interval = dynamic_cast<const IntervalExpr *>(&expression))
+    {
+        auto value = interval->value ? cloneExpression(*interval->value) : nullptr;
+        if (!value)
+            return nullptr;
+
+        return std::make_unique<IntervalExpr>(std::move(value), interval->unit);
+    }
 
     if (auto variable = dynamic_cast<const VariableExpr *>(&expression))
         return std::make_unique<VariableExpr>(variable->address, variable->name);
