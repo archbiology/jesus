@@ -1,6 +1,7 @@
 #include "jit_chunks.hpp"
 #include "optimizer/loop_parallelizer.hpp"
 #include "optimizer/loop_parallelizer/integer_sum_plan.hpp"
+#include "optimizer/loop_parallelizer/double_sum_plan.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -88,6 +89,12 @@ void JitChunks::dump(const std::string &irHeading) const
         // ------------------
         if (const auto &integerPlan = jitChunk.chunk->integerSumPlan)
             std::cerr << "  Integer sum plan IR (before x86 lowering):\n" << integerPlan->describe();
+
+        // -------------------------
+        // Show the double sum plan 
+        // ------------------------
+        if (const auto &doublePlan = jitChunk.chunk->doubleSumPlan)
+            std::cerr << "  Double sum plan IR:\n" << doublePlan->describe();
 
         std::cerr << "  Scalar bytecode:\n";
         for (std::size_t i = 0; i < jitChunk.chunk->instructions.size(); ++i)

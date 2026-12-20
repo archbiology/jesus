@@ -35,6 +35,7 @@ public:
      */
     std::shared_ptr<const struct CountedLoop> countedLoop;
     std::shared_ptr<const struct IntegerSumPlan> integerSumPlan;
+    std::shared_ptr<const struct DoubleSumPlan> doubleSumPlan;
 
     /**
      * @brief Describes a loop that accumulates results from independent method calls.
