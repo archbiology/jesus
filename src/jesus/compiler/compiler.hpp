@@ -1,6 +1,6 @@
 #pragma once
 
-#include "chunk.hpp"
+#include "vm/chunk.hpp"
 
 #include "ast/expr/binary_expr.hpp"
 #include "ast/expr/unary_expr.hpp"
