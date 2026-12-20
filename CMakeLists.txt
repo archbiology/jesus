@@ -110,6 +110,7 @@ set(JESUS_CPP_FILES
     # ----------------------
     src/jesus/types/creation_type.cpp
     src/jesus/types/known_types.cpp
+    src/jesus/types/time_unit.cpp
     src/jesus/types/composite/list_type.cpp
     src/jesus/types/composite/dict_type.cpp
 
