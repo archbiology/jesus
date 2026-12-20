@@ -9,6 +9,7 @@
 #include "ast/expr/literal_expr.hpp"
 #include "ast/expr/variable_expr.hpp"
 #include "ast/expr/method_call_expr.hpp"
+#include "ast/expr/interval_expr.hpp"
 
 #include "ast/stmt/create_var_stmt.hpp"
 #include "ast/stmt/create_class_stmt.hpp"
@@ -23,6 +24,7 @@
 #include "ast/stmt/repeat_forever_stmt.hpp"
 #include "ast/stmt/break_stmt.hpp"
 #include "ast/stmt/skip_stmt.hpp"
+#include "ast/stmt/wait_stmt.hpp"
 
 /**
  * @brief Converts an Abstract Syntax Tree (AST) into bytecode.
@@ -194,6 +196,10 @@ private:
     void compileConditionalExpr(const ConditionalExpr &expr);
 
     void compilePrintStmt(const PrintStmt &stmt);
+
+    void compileWaitStmt(const WaitStmt &stmt);
+
+    void compileIntervalExpr(const IntervalExpr &expr);
 
     uint32_t addConstant(const Value &value);
 

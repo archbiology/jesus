@@ -1,0 +1,4 @@
+create delay = 0.05
+say 1
+wait delay seconds
+say 2

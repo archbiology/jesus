@@ -1,0 +1,4 @@
+say 1
+wait 0 seconds
+wait -5 ms
+say 2

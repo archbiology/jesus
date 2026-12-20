@@ -107,6 +107,12 @@ void Compiler::compileStmt(const Stmt &stmt)
         return;
     }
 
+    if (auto wait = dynamic_cast<const WaitStmt *>(&stmt))
+    {
+        compileWaitStmt(*wait);
+        return;
+    }
+
     throw std::runtime_error("Statement not supported by VM yet: " + stmt.toString());
 }
 
@@ -117,11 +123,49 @@ void Compiler::compilePrintStmt(const PrintStmt &stmt)
     emit(OpCode::PRINT);
 }
 
+void Compiler::compileWaitStmt(const WaitStmt &stmt)
+{
+    if (!stmt.interval)
+        throw std::runtime_error("WaitStmt has no interval");
+
+    // ------------------------------------------------
+    // Leave the duration in milliseconds on the stack.
+    // The JIT assembler consumes it with WAIT;
+    // ------------------------------------------------
+    compileExpr(*stmt.interval);
+    emit(OpCode::WAIT);
+}
+
+void Compiler::compileIntervalExpr(const IntervalExpr &expr)
+{
+    compileExpr(*expr.value);
+
+    const double factor = TimeUnit::millisecondsPerUnit(expr.unit);
+    if (factor == 1.0)
+        return;
+
+    // ---------------------------------------------------------------
+    // Convert the value to milliseconds.
+    // Push the conversion factor and multiply the result on the stack
+    // instead of modifying the previous instruction, because 'if' expressions
+    // may compare the original value before the conversion.
+    // ---------------------------------------------------------------
+    const uint32_t constantIndex = addConstant(Value(factor));
+    emit(OpCode::PUSH_LITERAL, constantIndex);
+    emit(OpCode::MULTIPLY);
+}
+
 bool Compiler::compileExpr(const Expr &expr)
 {
     if (auto literal = dynamic_cast<const LiteralExpr *>(&expr))
     {
         compileLiteralExpr(*literal);
+        return false;
+    }
+
+    if (auto interval = dynamic_cast<const IntervalExpr *>(&expr))
+    {
+        compileIntervalExpr(*interval);
         return false;
     }
 

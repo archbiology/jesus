@@ -535,6 +535,16 @@ bool Assembler::validateJitStack(
             continue;
         }
 
+        if (opcode == OpCode::WAIT)
+        {
+            if (tempStack.empty() || !tempStack.back().isNumeric())
+                return false;
+
+            // WAIT consumes the duration in milliseconds.
+            tempStack.pop_back();
+            continue;
+        }
+
         if (opcode == OpCode::PRINT)
         {
             if (tempStack.empty())

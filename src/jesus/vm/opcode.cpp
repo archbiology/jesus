@@ -76,6 +76,9 @@ std::string opcodeToString(OpCode opcode)
     case OpCode::PRINT:
         return "PRINT";
 
+    case OpCode::WAIT:
+        return "WAIT";
+
     case OpCode::JUMP:
         return "JUMP";
 

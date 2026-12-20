@@ -4,6 +4,7 @@
 #include "ast/stmt/update_var_stmt.hpp"
 #include "ast/stmt/assign_stmt.hpp"
 #include "ast/stmt/print_stmt.hpp"
+#include "ast/stmt/wait_stmt.hpp"
 #include "ast/stmt/return_stmt.hpp"
 #include "ast/stmt/break_stmt.hpp"
 #include "ast/stmt/skip_stmt.hpp"
@@ -21,6 +22,7 @@
 
 #include "ast/expr/literal_expr.hpp"
 #include "ast/expr/variable_expr.hpp"
+#include "ast/expr/interval_expr.hpp"
 #include "ast/expr/grouping_expr.hpp"
 #include "ast/expr/unary_expr.hpp"
 #include "ast/expr/binary_expr.hpp"
@@ -117,6 +119,14 @@ void DeadCodeEliminator::collectReferencedVariables(const Stmt &statement, std::
     {
         if (printStmt->message)
             collectReferencedVariables(printStmt->message.get(), usedVars);
+
+        return;
+    }
+
+    if (auto waitStmt = dynamic_cast<const WaitStmt *>(&statement))
+    {
+        if (waitStmt->interval)
+            collectReferencedVariables(waitStmt->interval.get(), usedVars);
 
         return;
     }
@@ -275,6 +285,14 @@ void DeadCodeEliminator::collectReferencedClasses(const Stmt &statement, std::un
         return;
     }
 
+    if (auto waitStmt = dynamic_cast<const WaitStmt *>(&statement))
+    {
+        if (waitStmt->interval)
+            collectReferencedClasses(waitStmt->interval.get(), usedClasses);
+
+        return;
+    }
+
     if (auto returnStmt = dynamic_cast<const ReturnStmt *>(&statement))
     {
         if (returnStmt->value)
@@ -400,6 +418,12 @@ void DeadCodeEliminator::collectReferencedClasses(const Expr *expression, std::u
         return;
     }
 
+    if (auto interval = dynamic_cast<const IntervalExpr *>(expression))
+    {
+        collectReferencedClasses(interval->value.get(), usedClasses);
+        return;
+    }
+
     if (auto grouping = dynamic_cast<const GroupingExpr *>(expression))
     {
         collectReferencedClasses(grouping->expression.get(), usedClasses);
@@ -516,6 +540,12 @@ void DeadCodeEliminator::collectReferencedVariables(const Expr *expression, std:
     if (auto varExpr = dynamic_cast<const VariableExpr *>(expression))
     {
         usedVars.insert(varExpr->name);
+        return;
+    }
+
+    if (auto interval = dynamic_cast<const IntervalExpr *>(expression))
+    {
+        collectReferencedVariables(interval->value.get(), usedVars);
         return;
     }
 
@@ -646,6 +676,11 @@ bool DeadCodeEliminator::hasNoSideEffects(const Expr *expression)
     if (dynamic_cast<const LiteralExpr *>(expression) || dynamic_cast<const VariableExpr *>(expression))
     {
         return true;
+    }
+
+    if (auto interval = dynamic_cast<const IntervalExpr *>(expression))
+    {
+        return hasNoSideEffects(interval->value.get());
     }
 
     if (auto grouping = dynamic_cast<const GroupingExpr *>(expression))

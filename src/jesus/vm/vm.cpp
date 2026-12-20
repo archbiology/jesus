@@ -58,6 +58,7 @@ void VM::run(const Chunk &chunk)
         &&OP_AND,             // AND
         &&OP_BINARY_GENERIC,  // XOR
         &&OP_PRINT,           // PRINT
+        &&OP_WAIT,            // WAIT
         &&OP_JUMP,            // JUMP
         &&OP_JUMP_IF_FALSE,   // JUMP_IF_FALSE
         &&OP_CALL,            // CALL
@@ -203,6 +204,11 @@ void VM::run(const Chunk &chunk)
 
             ++ip;
             goto NEXT_OP;
+        }
+
+    OP_WAIT:
+        {
+            throw std::runtime_error("wait is only supported by JIT. Run with --jit.");
         }
 
     // -----------------------------------------------------------------

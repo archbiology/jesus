@@ -293,6 +293,7 @@ set(JESUS_CPP_FILES
     src/jesus/jit/assembler/assembler_objects.cpp
     src/jesus/jit/assembler/assembler_calls.cpp
     src/jesus/jit/assembler/assembler_loops.cpp
+    src/jesus/jit/assembler/assembler_wait.cpp
 
     src/jesus/jit/assembler/x86_64/x86_assembler.cpp
     src/jesus/jit/assembler/x86_64/x86_assembler_comparisons.cpp

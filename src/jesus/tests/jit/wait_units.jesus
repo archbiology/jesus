@@ -1,0 +1,7 @@
+say 1
+wait 20 ms
+wait 0.02 seconds
+wait 0.0015 minutes
+wait 0.00001 hours
+wait 0.0000003 days
+say 2

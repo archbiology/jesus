@@ -1,0 +1,4 @@
+create delay = 50
+wait 1.5 seconds
+wait delay ms
+wait -0.5 minutes

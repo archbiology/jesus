@@ -52,6 +52,8 @@ enum class OpCode : uint8_t
 
     PRINT,
 
+    WAIT,
+
     JUMP,
     JUMP_IF_FALSE,
 
