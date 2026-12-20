@@ -177,6 +177,7 @@ set(JESUS_CPP_FILES
     # ------------------
     src/jesus/parser/grammar/expr/ask_expr_rule.cpp
     src/jesus/parser/grammar/expr/conditional_expr_rule.cpp
+    src/jesus/parser/grammar/expr/interval_expr_rule.cpp
 
     src/jesus/parser/grammar/expr/atomic/literals/number_rule.cpp
     src/jesus/parser/grammar/expr/atomic/literals/string_rule.cpp

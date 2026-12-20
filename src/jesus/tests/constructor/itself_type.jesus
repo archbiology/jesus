@@ -20,7 +20,7 @@ let there be Counter:
 amen
 
 create first = Counter(5)
-create second = first clone
-create third = first merge second
+create second_value = first clone
+create third = first merge second_value
 create r = third increment 4
-say "firstValue: {first value}, secondValue: {second value}, thirdValue: {r}"
+say "firstValue: {first value}, secondValue: {second_value value}, thirdValue: {r}"

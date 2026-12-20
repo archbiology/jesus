@@ -35,6 +35,8 @@
 #include "expr/instantiation/instantiation_rule.hpp"
 #include "expr/ask_expr_rule.hpp"
 #include "expr/conditional_expr_rule.hpp"
+#include "expr/interval_expr_rule.hpp"
+
 #include "stmt/print_stmt_rule.hpp"
 #include "stmt/create_class_stmt_rule.hpp"
 #include "stmt/create_var_type_stmt_rule.hpp"
@@ -52,6 +54,7 @@
 #include "stmt/on_stmt_rule.hpp"
 #include "stmt/serve_stmt_rule.hpp"
 #include "stmt/create_enum_stmt_rule.hpp"
+#include "stmt/wait_stmt_rule.hpp"
 #include "unary_rule.hpp"
 
 /**
@@ -135,6 +138,7 @@ namespace grammar
     inline auto OnStmt = std::make_shared<OnStmtRule>();
     inline auto ServeStmt = std::make_shared<ServeStmtRule>();
     inline auto CreateEnum = std::make_shared<CreateEnumStmtRule>();
+    inline auto Wait = std::make_shared<WaitStmtRule>();
 
     /**
      * @brief Set the Expression rule to something (for now just Primary)

@@ -1,7 +1,7 @@
 let there be Witnesses:
-    purpose testify(first: number, second: number):
+    purpose testify(first: number, second_value: number):
         say first
-        say second
+        say second_value
     amen
 amen
 

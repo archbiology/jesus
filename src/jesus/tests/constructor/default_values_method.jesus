@@ -2,8 +2,8 @@ let there be Calculator:
     __alpha__():
     amen
 
-    purpose sum_values(first:number, second:number = 5, third:number = 2) -> number:
-        return first + second + third
+    purpose sum_values(first:number, second_value:number = 5, third:number = 2) -> number:
+        return first + second_value + third
     amen
 amen
 

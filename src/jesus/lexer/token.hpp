@@ -217,6 +217,12 @@ public:
         case TokenType::NEWLINE:
             return "NEWLINE";
 
+        case TokenType::WAIT:
+            return "WAIT";
+
+        case TokenType::TIME_UNIT:
+            return "TIME_UNIT(" + lexeme + ")";
+
         case TokenType::END_OF_FILE:
             return "EOF";
 

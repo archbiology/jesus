@@ -137,5 +137,8 @@ enum class TokenType
 
     ENUM,           // enum Status: OK amen
 
+    WAIT,           // wait 2 secs
+    TIME_UNIT,      // ms, sec, min, hour, day (reserved wait units)
+
     END_OF_FILE
 };
