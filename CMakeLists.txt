@@ -110,6 +110,7 @@ set(JESUS_CPP_FILES
     # ----------------------
     src/jesus/types/creation_type.cpp
     src/jesus/types/known_types.cpp
+    src/jesus/types/time_unit.cpp
     src/jesus/types/composite/list_type.cpp
     src/jesus/types/composite/dict_type.cpp
 
@@ -176,6 +177,7 @@ set(JESUS_CPP_FILES
     # ------------------
     src/jesus/parser/grammar/expr/ask_expr_rule.cpp
     src/jesus/parser/grammar/expr/conditional_expr_rule.cpp
+    src/jesus/parser/grammar/expr/interval_expr_rule.cpp
 
     src/jesus/parser/grammar/expr/atomic/literals/number_rule.cpp
     src/jesus/parser/grammar/expr/atomic/literals/string_rule.cpp
@@ -248,8 +250,8 @@ set(JESUS_CPP_FILES
     src/jesus/interpreter/interpreter.cpp
     src/jesus/interpreter/runtime/method.cpp
     src/jesus/interpreter/runtime/http/http_runtime.cpp
+    src/jesus/compiler/compiler.cpp
     src/jesus/vm/opcode.cpp
-    src/jesus/vm/compiler.cpp
     src/jesus/vm/vm.cpp
 
     # ---
@@ -291,6 +293,7 @@ set(JESUS_CPP_FILES
     src/jesus/jit/assembler/assembler_objects.cpp
     src/jesus/jit/assembler/assembler_calls.cpp
     src/jesus/jit/assembler/assembler_loops.cpp
+    src/jesus/jit/assembler/assembler_wait.cpp
 
     src/jesus/jit/assembler/x86_64/x86_assembler.cpp
     src/jesus/jit/assembler/x86_64/x86_assembler_comparisons.cpp

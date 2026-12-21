@@ -99,6 +99,7 @@ class LoopUnroller
      *
      * Statements that can be extracted
      *    say/warn
+     *    WaitStmt
      *    CreateVar
      *    UpdateVar
      *    AssignStmt (update attributes and indexes)

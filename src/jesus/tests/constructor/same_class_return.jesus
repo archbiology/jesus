@@ -15,7 +15,7 @@ let there be Counter:
 amen
 
 create first = Counter(1)
-create second = first clone
+create second_value = first clone
 create r1 = first increment 10
-create r2 = second increment 100
+create r2 = second_value increment 100
 say "first: {r1}, second: {r2}"

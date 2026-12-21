@@ -407,6 +407,7 @@ private:
     void emitAddStackValues(const Slot &left, const Slot &right, MemoryOffset leftOffset);
     bool emitFusedLiteralRight(OpCode base, const Instruction &instruction);
     bool emitPrint();
+    bool emitWait();
 };
 
 Value readFromStack(const JitContext &context, const void *address, JitValueType type);

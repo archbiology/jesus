@@ -14,3 +14,5 @@ let there be AnotherClass:
 amen
 type a: number > 0
 type is: number > 0
+create wait = 1
+create seconds = 1

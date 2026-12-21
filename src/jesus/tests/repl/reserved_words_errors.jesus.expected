@@ -20,3 +20,7 @@ Try 'type_method' instead.
 Try 'a_type' instead.
 ❌ Error: 'is' is a reserved word and cannot be used as a type name.
 Try 'is_type' instead.
+❌ Error: 'wait' is a reserved word and cannot be used as a variable name.
+Try 'wait_variable' instead.
+❌ Error: 'seconds' is a reserved word and cannot be used as a variable name.
+Try 'seconds_variable' instead.

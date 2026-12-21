@@ -2,7 +2,7 @@
 #include "bytecode_inspector.hpp"
 #include "ast/stmt/inspect_stmt.hpp"
 #include "interpreter/interpreter.hpp"
-#include "vm/compiler.hpp"
+#include "compiler/compiler.hpp"
 #include "utils/terminal/color.hpp"
 #include "utils/terminal/terminal.hpp"
 

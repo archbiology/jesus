@@ -2,6 +2,7 @@
 #include <unordered_map>
 #include <string>
 #include "token_type.hpp"
+#include "types/time_unit.hpp"
 
 /**
  * @brief Centralized registry of all reserved keywords in Jesus language.
@@ -168,11 +169,14 @@ namespace Keywords
         {"json", TokenType::JSON},
 
         {"enum", TokenType::ENUM},
+
+        {"wait", TokenType::WAIT},
     };
 
     inline bool isReservedWord(const std::string &word)
     {
-        return RESERVED.find(word) != RESERVED.end();
+        TimeUnit::Kind unit;
+        return RESERVED.find(word) != RESERVED.end() || TimeUnit::parseTimeUnit(word, unit);
     }
 
     /**
@@ -194,6 +198,10 @@ namespace Keywords
         auto it = RESERVED.find(word);
         if (it != RESERVED.end())
             return it->second;
+
+        TimeUnit::Kind unit;
+        if (TimeUnit::parseTimeUnit(word, unit))
+            return TokenType::TIME_UNIT;
 
         return TokenType::IDENTIFIER;
     }

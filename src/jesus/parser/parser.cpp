@@ -23,6 +23,11 @@ std::unique_ptr<Stmt> parse(const std::vector<Token> &tokens, ParserContext &con
         return outputStmt;
 
     context.restore(snapshot);
+    auto waitStmt = grammar::Wait->parse(context);
+    if (waitStmt)
+        return waitStmt;
+
+    context.restore(snapshot);
     auto createClassStmt = grammar::CreateClass->parse(context);
     if (createClassStmt)
         return createClassStmt;

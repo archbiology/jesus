@@ -1,0 +1,2 @@
+[VM]
+wait is only supported by JIT. Run with --jit.

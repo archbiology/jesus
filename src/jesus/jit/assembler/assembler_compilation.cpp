@@ -278,6 +278,14 @@ bool Assembler::compileToMachineCode(const IR &input)
             continue;
         }
 
+        if (opcode == OpCode::WAIT)
+        {
+            if (!emitWait())
+                return false;
+
+            continue;
+        }
+
         if (opcode == OpCode::EXIT)
         {
             // EXIT inside methods is not supported by the JIT yet.

@@ -3,7 +3,7 @@
 #include "parser/parser.hpp"
 #include "utils/file_utils.hpp"
 #include "optimizer/optimizer.hpp"
-#include "vm/compiler.hpp"
+#include "compiler/compiler.hpp"
 #include "vm/vm.hpp"
 #include "jit/jit_engine.hpp"
 #include "jit/jit_chunks.hpp"

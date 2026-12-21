@@ -1,0 +1,23 @@
+let there be Clock:
+    purpose pause():
+        wait 5 ms
+    amen
+amen
+
+create clock = Clock()
+say 1
+clock pause
+say 2
+
+create ready: number = 1
+if ready is 1:
+    wait 5 ms
+otherwise:
+    wait 30 ms
+amen
+say 3
+
+repeat 2 times:
+    wait 5 ms
+amen
+say 4
